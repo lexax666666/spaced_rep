@@ -9,15 +9,15 @@ import {
   inArray,
   notInArray,
 } from 'drizzle-orm';
-import { steps, StepType } from '@repo/db';
+import { steps } from '@repo/db';
 
 export type Step = InferSelectModel<typeof steps>;
 
 export interface StepContent {
-  type: StepType;
+  // The version of a step type that draws this step.
+  stepTypeVersionId: string;
   label: string;
-  value: Record<string, unknown>;
-  customStepTypeVersionId?: string | null;
+  data: Record<string, unknown>;
 }
 
 export interface InsertStepInput extends StepContent {
@@ -129,10 +129,9 @@ export class StepsDao {
       const updated = await tx
         .update(steps)
         .set({
-          type: content.type,
+          stepTypeVersionId: content.stepTypeVersionId,
           label: content.label,
-          value: content.value,
-          customStepTypeVersionId: content.customStepTypeVersionId ?? null,
+          data: content.data,
           position,
           updatedAt: now,
         })

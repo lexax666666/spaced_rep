@@ -7,6 +7,7 @@ import { UsersDao } from './users.dao';
 import { StepsDao } from './steps.dao';
 import { ReviewStepResultsDao } from './review-step-results.dao';
 import { CardTemplatesDao } from './card-templates.dao';
+import { StepTypesDao } from './step-types.dao';
 
 @Module({
   imports: [DatabaseModule],
@@ -18,6 +19,7 @@ import { CardTemplatesDao } from './card-templates.dao';
     StepsDao,
     ReviewStepResultsDao,
     CardTemplatesDao,
+    StepTypesDao,
   ],
   exports: [
     CardsDao,
@@ -27,6 +29,7 @@ import { CardTemplatesDao } from './card-templates.dao';
     StepsDao,
     ReviewStepResultsDao,
     CardTemplatesDao,
+    StepTypesDao,
   ],
 })
 export class RepositoriesModule {}

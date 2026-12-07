@@ -10,6 +10,7 @@ import {
   jsonb,
   index,
   unique,
+  uniqueIndex,
   check,
   foreignKey,
 } from 'drizzle-orm/pg-core';
@@ -21,21 +22,12 @@ const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
 const quotedList = (values: readonly string[]) =>
   sql.raw(values.map((value) => `'${value}'`).join(', '));
 
-// Step types are text + CHECK rather than an enum because the list keeps growing.
-export const STEP_TYPES = [
-  'RICH_TEXT',
-  'VIDEO',
-  'AUDIO',
-  'CHESS_POSITION',
-  'ANIMATION',
-  'CUSTOM',
-] as const;
-export type StepType = (typeof STEP_TYPES)[number];
-
-export const CUSTOM_STEP_TYPE: StepType = 'CUSTOM';
-
-// Upper bound, in characters, for each of a custom step version's html, css and js.
+// Upper bound, in characters, for each of a step type version's html, css and js.
 export const MAX_STEP_CODE_LENGTH = 100_000;
+
+// What a step type's code may ask the app to do for it. Text + CHECK: the list will grow.
+export const STEP_PERMISSIONS = ['microphone'] as const;
+export type StepPermission = (typeof STEP_PERMISSIONS)[number];
 
 // Enums
 export const reviewRatingEnum = pgEnum('review_rating', [
@@ -186,74 +178,98 @@ export const cards = pgTable(
   ],
 );
 
-// The identity of a custom step: who owns it and what it is for.
-// Its code lives in custom_step_type_versions; the current version is the highest one.
-export const customStepTypes = pgTable(
-  'custom_step_types',
+// What kind of thing a step is: who owns it and what it is for. Built-in types
+// have no owner and every user can use them.
+// Its code lives in step_type_versions; the current version is the highest one.
+export const stepTypes = pgTable(
+  'step_types',
   {
     id: uuid('id')
       .primaryKey()
       .default(sql`uuid_generate_v7()`),
-    userId: uuid('user_id')
-      .notNull()
-      .references(() => users.id),
+    // Empty for a built-in type.
+    userId: uuid('user_id').references(() => users.id),
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
     createdAt: timestamptz('created_at').defaultNow().notNull(),
     updatedAt: timestamptz('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('custom_step_types_user_id_idx').on(table.userId)],
+  (table) => [
+    index('step_types_user_id_idx').on(table.userId),
+    // Built-in types are found by name, so a name is used once among them.
+    uniqueIndex('step_types_built_in_name_unique')
+      .on(table.name)
+      .where(sql`${table.userId} is null`),
+  ],
 );
 
-// One saved copy of a custom step's code. Rows are never edited: a change is a new row.
-export const customStepTypeVersions = pgTable(
-  'custom_step_type_versions',
+// One saved copy of a step type's code. Rows are never edited: a change is a new row.
+export const stepTypeVersions = pgTable(
+  'step_type_versions',
   {
     id: uuid('id')
       .primaryKey()
       .default(sql`uuid_generate_v7()`),
     stepTypeId: uuid('step_type_id')
       .notNull()
-      .references(() => customStepTypes.id, { onDelete: 'cascade' }),
+      .references(() => stepTypes.id, { onDelete: 'cascade' }),
     version: integer('version').notNull(),
     html: text('html').notNull().default(''),
     css: text('css').notNull().default(''),
+    // Defines render({ data, seed, root, step }), which draws the step.
     js: text('js').notNull().default(''),
-    // JSON Schema describing the data each step must supply in steps.value.
+    // JSON Schema describing the data each step must supply in steps.data.
     fieldSchema: jsonb('field_schema')
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    // False for a note: the step shows something and there is nothing to rate.
+    hasAnswer: boolean('has_answer').notNull().default(true),
+    // The app services this code may call, for example the microphone.
+    permissions: text('permissions')
+      .array()
+      .$type<StepPermission[]>()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    // Example data for previewing and checking the code without a real step.
+    sampleData: jsonb('sample_data')
       .notNull()
       .default(sql`'{}'::jsonb`),
     createdAt: timestamptz('created_at').defaultNow().notNull(),
   },
   (table) => [
-    unique('custom_step_type_versions_step_type_id_version_unique').on(
+    unique('step_type_versions_step_type_id_version_unique').on(
       table.stepTypeId,
       table.version,
     ),
+    check('step_type_versions_version_positive', sql`${table.version} >= 1`),
     check(
-      'custom_step_type_versions_version_positive',
-      sql`${table.version} >= 1`,
-    ),
-    check(
-      'custom_step_type_versions_html_length',
+      'step_type_versions_html_length',
       sql`length(${table.html}) <= ${sql.raw(String(MAX_STEP_CODE_LENGTH))}`,
     ),
     check(
-      'custom_step_type_versions_css_length',
+      'step_type_versions_css_length',
       sql`length(${table.css}) <= ${sql.raw(String(MAX_STEP_CODE_LENGTH))}`,
     ),
     check(
-      'custom_step_type_versions_js_length',
+      'step_type_versions_js_length',
       sql`length(${table.js}) <= ${sql.raw(String(MAX_STEP_CODE_LENGTH))}`,
     ),
     check(
-      'custom_step_type_versions_field_schema_is_object',
+      'step_type_versions_field_schema_is_object',
       sql`jsonb_typeof(${table.fieldSchema}) = 'object'`,
+    ),
+    check(
+      'step_type_versions_permissions_valid',
+      sql`${table.permissions} <@ array[${quotedList(STEP_PERMISSIONS)}]::text[]`,
+    ),
+    check(
+      'step_type_versions_sample_data_is_object',
+      sql`jsonb_typeof(${table.sampleData}) = 'object'`,
     ),
   ],
 );
 
-// The ordered parts of a card (formerly "sides").
+// The ordered parts of a card. Each step is drawn by one version of a step type.
 export const steps = pgTable(
   'steps',
   {
@@ -265,11 +281,11 @@ export const steps = pgTable(
       .references(() => cards.id, { onDelete: 'cascade' }),
     // 1-based order within the card.
     position: integer('position').notNull(),
-    type: text('type').$type<StepType>().notNull(),
-    // Set only for CUSTOM steps: the exact version of the code that renders the step.
-    customStepTypeVersionId: uuid('custom_step_type_version_id'),
+    // The exact version of the code that draws the step.
+    stepTypeVersionId: uuid('step_type_version_id').notNull(),
     label: text('label').notNull(),
-    value: jsonb('value').notNull(),
+    // What this step shows, in the shape its type's field_schema describes.
+    data: jsonb('data').notNull(),
     createdAt: timestamptz('created_at').defaultNow().notNull(),
     updatedAt: timestamptz('updated_at').defaultNow().notNull(),
   },
@@ -280,26 +296,13 @@ export const steps = pgTable(
     // Named explicitly: the generated name exceeds Postgres's 63-character limit.
     // A version that any step uses cannot be deleted.
     foreignKey({
-      name: 'steps_custom_step_type_version_id_fk',
-      columns: [table.customStepTypeVersionId],
-      foreignColumns: [customStepTypeVersions.id],
+      name: 'steps_step_type_version_id_fk',
+      columns: [table.stepTypeVersionId],
+      foreignColumns: [stepTypeVersions.id],
     }).onDelete('restrict'),
-    index('steps_custom_step_type_version_id_idx')
-      .on(table.customStepTypeVersionId)
-      .where(sql`${table.customStepTypeVersionId} is not null`),
+    index('steps_step_type_version_id_idx').on(table.stepTypeVersionId),
     check('steps_position_positive', sql`${table.position} >= 1`),
-    check(
-      'steps_type_valid',
-      sql`${table.type} in (${quotedList(STEP_TYPES)})`,
-    ),
-    check(
-      'steps_custom_version_matches_type',
-      sql`(${table.type} = 'CUSTOM') = (${table.customStepTypeVersionId} is not null)`,
-    ),
-    check(
-      'steps_value_is_object',
-      sql`jsonb_typeof(${table.value}) = 'object'`,
-    ),
+    check('steps_data_is_object', sql`jsonb_typeof(${table.data}) = 'object'`),
   ],
 );
 
@@ -336,6 +339,11 @@ export const reviewLogs = pgTable(
     // When this review happened
     reviewedAt: timestamptz('reviewed_at').notNull(),
 
+    // The number every step's render was given in this review, so anything it
+    // randomised can be shown again the same way. Empty for reviews recorded
+    // before seeds existed.
+    seed: integer('seed'),
+
     createdAt: timestamptz('created_at').defaultNow().notNull(),
     updatedAt: timestamptz('updated_at').defaultNow().notNull(),
   },
@@ -345,7 +353,8 @@ export const reviewLogs = pgTable(
   ],
 );
 
-// How each step went in one review. Never affects scheduling.
+// How each step went in one review. The card's rating in review_logs is the
+// lowest rating among its steps.
 export const reviewStepResults = pgTable(
   'review_step_results',
   {
@@ -360,6 +369,12 @@ export const reviewStepResults = pgTable(
       .references(() => steps.id, { onDelete: 'cascade' }),
     // SKIPPED means the step was not shown, so it must not count as a pass.
     outcome: stepOutcomeEnum('outcome').notNull(),
+    // The rating the user chose for this step. Empty when the step was skipped,
+    // and on results recorded before steps were rated one by one.
+    rating: reviewRatingEnum('rating'),
+    // What the step's code reported, from 0 (wrong) to 1 (right). Only a
+    // suggestion for the rating; empty when the code reported nothing.
+    score: doublePrecision('score'),
     createdAt: timestamptz('created_at').defaultNow().notNull(),
   },
   (table) => [
@@ -370,6 +385,10 @@ export const reviewStepResults = pgTable(
     index('review_step_results_step_id_created_at_idx').on(
       table.stepId,
       table.createdAt,
+    ),
+    check(
+      'review_step_results_score_in_range',
+      sql`${table.score} between 0 and 1`,
     ),
   ],
 );

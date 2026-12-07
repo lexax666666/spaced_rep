@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { sql } from 'drizzle-orm';
+import { stepTypes, stepTypeVersions } from '@repo/db';
 
 let testPool: Pool | null = null;
 let testDb: NodePgDatabase | null = null;
@@ -48,4 +49,35 @@ export async function closeTestDatabase() {
     testPool = null;
     testDb = null;
   }
+}
+
+export interface TestStepTypeOptions {
+  // Omit or pass null for a built-in type, which has no owner.
+  userId?: string | null;
+  name?: string;
+  hasAnswer?: boolean;
+}
+
+/** Inserts a step type with its version 1 and returns that version's id. */
+export async function insertStepTypeVersion(
+  db: NodePgDatabase,
+  options: TestStepTypeOptions = {},
+): Promise<string> {
+  const [stepType] = await db
+    .insert(stepTypes)
+    .values({
+      userId: options.userId ?? null,
+      name: options.name ?? 'Rich text',
+    })
+    .returning();
+  const [version] = await db
+    .insert(stepTypeVersions)
+    .values({
+      stepTypeId: stepType.id,
+      version: 1,
+      hasAnswer: options.hasAnswer ?? true,
+    })
+    .returning();
+
+  return version.id;
 }

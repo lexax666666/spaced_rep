@@ -5,6 +5,9 @@ import { getTestDatabase, clearAllTables } from '../test/test-helpers';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { users, cardTemplates } from '@repo/db';
 
+// Step definitions are stored as given, so any version id will do here.
+const VERSION_ID = '0198a1b2-c3d4-7e5f-8a6b-0123456789cd';
+
 describe('CardTemplatesDao', () => {
   let dao: CardTemplatesDao;
   let db: NodePgDatabase;
@@ -33,7 +36,9 @@ describe('CardTemplatesDao', () => {
       .values([
         {
           name: 'Vocabulary',
-          stepDefinitions: [{ type: 'RICH_TEXT', label: 'Meaning' }],
+          stepDefinitions: [
+            { stepTypeVersionId: VERSION_ID, label: 'Meaning' },
+          ],
         },
         { name: 'Mine', userId },
         { name: 'Theirs', userId: otherUserId },
@@ -62,7 +67,7 @@ describe('CardTemplatesDao', () => {
       const result = await dao.getTemplateForUser(userId, builtInId);
 
       expect(result?.stepDefinitions).toEqual([
-        { type: 'RICH_TEXT', label: 'Meaning' },
+        { stepTypeVersionId: VERSION_ID, label: 'Meaning' },
       ]);
     });
   });

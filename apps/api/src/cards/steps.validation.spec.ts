@@ -6,7 +6,12 @@ import {
 } from './steps.validation';
 
 describe('parseSteps', () => {
-  const validStep = { type: 'RICH_TEXT', label: 'Meaning', value: { a: 1 } };
+  const versionId = '0198a1b2-c3d4-7e5f-8a6b-0123456789cd';
+  const validStep = {
+    stepTypeVersionId: versionId,
+    label: 'Meaning',
+    data: { a: 1 },
+  };
   const stepId = '0198a1b2-c3d4-7e5f-8a6b-0123456789ab';
 
   it('should return the steps with only the known fields', () => {
@@ -29,21 +34,25 @@ describe('parseSteps', () => {
     ['a step is null', [null]],
     ['id is null', [{ ...validStep, id: null }]],
     ['id is not a UUID', [{ ...validStep, id: 'abc' }]],
-    ['type is unknown', [{ ...validStep, type: 'HOLOGRAM' }]],
-    ['type is CUSTOM', [{ ...validStep, type: 'CUSTOM' }]],
-    ['label is missing', [{ type: 'RICH_TEXT', value: {} }]],
+    ['stepTypeVersionId is missing', [{ label: 'Meaning', data: {} }]],
+    [
+      'stepTypeVersionId is not a UUID',
+      [{ ...validStep, stepTypeVersionId: 'RICH_TEXT' }],
+    ],
+    ['stepTypeVersionId is null', [{ ...validStep, stepTypeVersionId: null }]],
+    ['label is missing', [{ stepTypeVersionId: versionId, data: {} }]],
     ['label is blank', [{ ...validStep, label: ' ' }]],
     [
       'label is too long',
       [{ ...validStep, label: 'x'.repeat(MAX_STEP_LABEL_LENGTH + 1) }],
     ],
     ['label contains a NUL character', [{ ...validStep, label: 'a\u0000b' }]],
-    ['value is a string', [{ ...validStep, value: 'text' }]],
-    ['value is an array', [{ ...validStep, value: [] }]],
-    ['value is null', [{ ...validStep, value: null }]],
+    ['data is a string', [{ ...validStep, data: 'text' }]],
+    ['data is an array', [{ ...validStep, data: [] }]],
+    ['data is null', [{ ...validStep, data: null }]],
     [
-      'value contains a NUL character',
-      [{ ...validStep, value: { nested: ['a\u0000b'] } }],
+      'data contains a NUL character',
+      [{ ...validStep, data: { nested: ['a\u0000b'] } }],
     ],
     [
       'an id is repeated',
@@ -61,8 +70,8 @@ describe('parseSteps', () => {
   });
 
   it('should name the offending step in the message', () => {
-    expect(() => parseSteps([validStep, { ...validStep, value: 1 }])).toThrow(
-      'steps[1].value: must be a JSON object',
+    expect(() => parseSteps([validStep, { ...validStep, data: 1 }])).toThrow(
+      'steps[1].data: must be a JSON object',
     );
   });
 });

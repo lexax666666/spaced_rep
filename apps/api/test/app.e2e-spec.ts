@@ -14,6 +14,8 @@ describe('App (e2e)', () => {
   let accessToken: string;
   let deckId: string;
   let cardId: string;
+  // Version 1 of a built-in step type, inserted below.
+  let richTextVersionId: string;
 
   beforeAll(async () => {
     // Set env vars so ConfigService picks them up
@@ -39,6 +41,18 @@ describe('App (e2e)', () => {
     await pool.query(`
       TRUNCATE TABLE steps, review_logs, cards, decks, users CASCADE
     `);
+
+    // The migration seeds built-in step types, but the truncate above removes
+    // them: step_types references users.
+    const stepType = await pool.query<{ id: string }>(
+      `INSERT INTO step_types (name) VALUES ('Rich text') RETURNING id`,
+    );
+    const version = await pool.query<{ id: string }>(
+      `INSERT INTO step_type_versions (step_type_id, version)
+       VALUES ($1, 1) RETURNING id`,
+      [stepType.rows[0].id],
+    );
+    richTextVersionId = version.rows[0].id;
   });
 
   afterAll(async () => {
@@ -212,8 +226,16 @@ describe('App (e2e)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .send({
           steps: [
-            { type: 'RICH_TEXT', label: 'front', value: { text: 'hello' } },
-            { type: 'RICH_TEXT', label: 'back', value: { text: 'こんにちは' } },
+            {
+              stepTypeVersionId: richTextVersionId,
+              label: 'front',
+              data: { text: 'hello' },
+            },
+            {
+              stepTypeVersionId: richTextVersionId,
+              label: 'back',
+              data: { text: 'こんにちは' },
+            },
           ],
         })
         .expect(201);
@@ -257,14 +279,22 @@ describe('App (e2e)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .send({
           steps: [
-            { type: 'RICH_TEXT', label: 'front', value: { text: 'goodbye' } },
-            { type: 'RICH_TEXT', label: 'back', value: { text: 'さようなら' } },
+            {
+              stepTypeVersionId: richTextVersionId,
+              label: 'front',
+              data: { text: 'goodbye' },
+            },
+            {
+              stepTypeVersionId: richTextVersionId,
+              label: 'back',
+              data: { text: 'さようなら' },
+            },
           ],
         })
         .expect(200);
 
       expect(res.body.steps).toHaveLength(2);
-      expect(res.body.steps[0].value).toEqual({ text: 'goodbye' });
+      expect(res.body.steps[0].data).toEqual({ text: 'goodbye' });
     });
 
     it('DELETE /decks/:deckId/cards/:id — should delete the card', async () => {
@@ -291,8 +321,13 @@ describe('App (e2e)', () => {
       // The migration seeds built-in templates, but the suite truncates them.
       const result = await pool.query<{ id: string }>(
         `INSERT INTO card_templates (name, step_definitions)
-         VALUES ('Vocabulary', '[{"type":"RICH_TEXT","label":"Meaning"}]'::jsonb)
+         VALUES ('Vocabulary', $1::jsonb)
          RETURNING id`,
+        [
+          JSON.stringify([
+            { stepTypeVersionId: richTextVersionId, label: 'Meaning' },
+          ]),
+        ],
       );
       templateId = result.rows[0].id;
     });
@@ -306,7 +341,7 @@ describe('App (e2e)', () => {
       expect(res.body).toHaveLength(1);
       expect(res.body[0].id).toBe(templateId);
       expect(res.body[0].stepDefinitions).toEqual([
-        { type: 'RICH_TEXT', label: 'Meaning' },
+        { stepTypeVersionId: richTextVersionId, label: 'Meaning' },
       ]);
     });
 
@@ -317,7 +352,11 @@ describe('App (e2e)', () => {
         .send({
           templateId,
           steps: [
-            { type: 'RICH_TEXT', label: 'Meaning', value: { text: 'brief' } },
+            {
+              stepTypeVersionId: richTextVersionId,
+              label: 'Meaning',
+              data: { text: 'brief' },
+            },
           ],
         })
         .expect(201);
@@ -330,13 +369,99 @@ describe('App (e2e)', () => {
         .post(`/decks/${deckId}/cards`)
         .set('Authorization', `Bearer ${accessToken}`)
         .send({
-          steps: [{ type: 'RICH_TEXT', label: 'Meaning', value: 'text' }],
+          steps: [
+            {
+              stepTypeVersionId: richTextVersionId,
+              label: 'Meaning',
+              data: 'text',
+            },
+          ],
         })
         .expect(400);
     });
 
+    it('POST /decks/:deckId/cards — should return 400 for a step type version that is not a UUID', async () => {
+      await request(app.getHttpServer())
+        .post(`/decks/${deckId}/cards`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          steps: [
+            { stepTypeVersionId: 'RICH_TEXT', label: 'Meaning', data: {} },
+          ],
+        })
+        .expect(400);
+    });
+
+    it('POST /decks/:deckId/cards — should return 404 for an unknown step type version', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/decks/${deckId}/cards`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({
+          steps: [
+            {
+              stepTypeVersionId: '00000000-0000-7000-8000-000000000000',
+              label: 'Meaning',
+              data: {},
+            },
+          ],
+        })
+        .expect(404);
+
+      expect(res.body.message).toBe('Step type version not found');
+    });
+
     it('GET /card-templates — should return 401 without token', async () => {
       await request(app.getHttpServer()).get('/card-templates').expect(401);
+    });
+  });
+
+  // ─── Step Type Endpoints ─────────────────────────────────
+
+  describe('Step types', () => {
+    it('GET /step-types — should list built-in step types with their current version', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/step-types')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(res.body).toHaveLength(1);
+      expect(res.body[0].name).toBe('Rich text');
+      expect(res.body[0].userId).toBeNull();
+      expect(res.body[0].latestVersion).toMatchObject({
+        id: richTextVersionId,
+        version: 1,
+        hasAnswer: true,
+        permissions: [],
+        fieldSchema: {},
+        sampleData: {},
+      });
+      // The code is not part of the list.
+      expect(res.body[0].latestVersion).not.toHaveProperty('js');
+    });
+
+    it("GET /step-types — should not list another user's step types", async () => {
+      const other = await request(app.getHttpServer())
+        .post('/auth/register')
+        .send({ email: 'step-type-owner@example.com', password: 'password123' })
+        .expect(201);
+      const otherUserId = (other.body as { user: { id: string } }).user.id;
+      const stepType = await pool.query<{ id: string }>(
+        `INSERT INTO step_types (user_id, name) VALUES ($1, 'Private') RETURNING id`,
+        [otherUserId],
+      );
+      await pool.query(
+        `INSERT INTO step_type_versions (step_type_id, version) VALUES ($1, 1)`,
+        [stepType.rows[0].id],
+      );
+
+      const res = await request(app.getHttpServer())
+        .get('/step-types')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect((res.body as { name: string }[]).map((t) => t.name)).toEqual([
+        'Rich text',
+      ]);
     });
   });
 
@@ -515,6 +640,10 @@ describe('App (e2e)', () => {
   describe('Auth Guard', () => {
     it('GET /decks — should return 401 without token', async () => {
       await request(app.getHttpServer()).get('/decks').expect(401);
+    });
+
+    it('GET /step-types — should return 401 without token', async () => {
+      await request(app.getHttpServer()).get('/step-types').expect(401);
     });
 
     it('GET /decks/:deckId/cards — should return 401 without token', async () => {
