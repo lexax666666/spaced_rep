@@ -203,7 +203,9 @@ export const stepTypes = pgTable(
   ],
 );
 
-// One saved copy of a step type's code. Rows are never edited: a change is a new row.
+// One saved copy of a step type's code. A step stays on the version it was
+// given. A row is edited in place only for a change that does not break the
+// steps using it, such as a bug fix; anything else is a new row.
 export const stepTypeVersions = pgTable(
   'step_type_versions',
   {
