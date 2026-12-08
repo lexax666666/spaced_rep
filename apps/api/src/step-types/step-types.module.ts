@@ -1,0 +1,12 @@
+import { Module } from '@nestjs/common';
+import { StepTypesService } from './step-types.service';
+import { StepTypesController } from './step-types.controller';
+import { RepositoriesModule } from '../repositories/repositories.module';
+import { AuthModule } from '../auth/auth.module';
+
+@Module({
+  imports: [RepositoriesModule, AuthModule],
+  providers: [StepTypesService],
+  controllers: [StepTypesController],
+})
+export class StepTypesModule {}

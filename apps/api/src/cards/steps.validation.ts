@@ -6,7 +6,6 @@ import {
   nonBlankText,
   parseWith,
 } from '../common/validation';
-import { CUSTOM_STEP_TYPE, STEP_TYPES } from '@repo/db';
 import { SyncStepInput } from '../repositories/steps.dao';
 
 export const MAX_STEPS_PER_CARD = 50;
@@ -15,12 +14,11 @@ export const MAX_STEP_LABEL_LENGTH = 200;
 const stepSchema = z.object({
   // Only on update: the id of an existing step to keep.
   id: z.custom<string>(isUuid, 'must be a UUID').optional(),
-  type: z
-    .enum(STEP_TYPES)
-    // Custom steps need the step type endpoints, which do not exist yet.
-    .refine((type) => type !== CUSTOM_STEP_TYPE, 'CUSTOM is not supported yet'),
+  // Which version of a step type draws this step. GET /step-types lists them.
+  stepTypeVersionId: z.custom<string>(isUuid, 'must be a UUID'),
   label: nonBlankText(MAX_STEP_LABEL_LENGTH),
-  value: z
+  // What the step shows. Not yet checked against the type's field schema.
+  data: z
     .custom<Record<string, unknown>>(isPlainObject, 'must be a JSON object')
     .refine((value) => !containsNul(value), 'must not contain NUL characters'),
 });

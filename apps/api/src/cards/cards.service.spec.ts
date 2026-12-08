@@ -5,8 +5,13 @@ import { CardsDao } from '../repositories/cards.dao';
 import { StepsDao } from '../repositories/steps.dao';
 import { CardTemplatesDao } from '../repositories/card-templates.dao';
 import { DecksDao } from '../repositories/decks.dao';
+import { StepTypesDao } from '../repositories/step-types.dao';
 import { DRIZZLE_DB } from '../db/database.module';
-import { getTestDatabase, clearAllTables } from '../test/test-helpers';
+import {
+  getTestDatabase,
+  clearAllTables,
+  insertStepTypeVersion,
+} from '../test/test-helpers';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   users,
@@ -23,6 +28,9 @@ describe('CardsService', () => {
   let db: NodePgDatabase;
   let testUserId: string;
   let testDeckId: string;
+  // Versions of two built-in step types.
+  let versionId: string;
+  let otherVersionId: string;
 
   beforeAll(() => {
     db = getTestDatabase();
@@ -30,6 +38,8 @@ describe('CardsService', () => {
 
   beforeEach(async () => {
     await clearAllTables(db);
+    versionId = await insertStepTypeVersion(db, { name: 'FLASH_CARD_GENERAL' });
+    otherVersionId = await insertStepTypeVersion(db, { name: 'CHESS' });
 
     // Create a test user
     const userResult = await db
@@ -60,6 +70,7 @@ describe('CardsService', () => {
         CardsDao,
         StepsDao,
         CardTemplatesDao,
+        StepTypesDao,
         DecksDao,
         { provide: DRIZZLE_DB, useValue: db },
       ],
@@ -72,8 +83,16 @@ describe('CardsService', () => {
     it('should create a card with steps and return card+steps', async () => {
       const result = await service.create(testUserId, testDeckId, {
         steps: [
-          { type: 'RICH_TEXT', label: 'Front', value: { text: 'Hello' } },
-          { type: 'RICH_TEXT', label: 'Back', value: { text: 'World' } },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Front',
+            data: { text: 'Hello' },
+          },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Back',
+            data: { text: 'World' },
+          },
         ],
       });
 
@@ -84,16 +103,20 @@ describe('CardsService', () => {
       expect(result.templateId).toBeNull();
       expect(result.steps).toHaveLength(2);
       expect(result.steps[0].label).toBe('Front');
-      expect(result.steps[0].value).toEqual({ text: 'Hello' });
+      expect(result.steps[0].data).toEqual({ text: 'Hello' });
       expect(result.steps[1].label).toBe('Back');
-      expect(result.steps[1].value).toEqual({ text: 'World' });
+      expect(result.steps[1].data).toEqual({ text: 'World' });
     });
 
     it('should throw NotFoundException when deck does not exist', async () => {
       await expect(
         service.create(testUserId, '00000000-0000-0000-0000-000000000000', {
           steps: [
-            { type: 'RICH_TEXT', label: 'Front', value: { text: 'Hello' } },
+            {
+              stepTypeVersionId: versionId,
+              label: 'Front',
+              data: { text: 'Hello' },
+            },
           ],
         }),
       ).rejects.toThrow(NotFoundException);
@@ -104,15 +127,19 @@ describe('CardsService', () => {
     it('should return all cards with their steps', async () => {
       await service.create(testUserId, testDeckId, {
         steps: [
-          { type: 'RICH_TEXT', label: 'Front', value: { text: 'Card 1' } },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Front',
+            data: { text: 'Card 1' },
+          },
         ],
       });
       await service.create(testUserId, testDeckId, {
         steps: [
           {
-            type: 'CHESS_POSITION',
+            stepTypeVersionId: otherVersionId,
             label: 'Position',
-            value: { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR' },
+            data: { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR' },
           },
         ],
       });
@@ -144,8 +171,16 @@ describe('CardsService', () => {
     it('should return card with its steps', async () => {
       const created = await service.create(testUserId, testDeckId, {
         steps: [
-          { type: 'RICH_TEXT', label: 'Front', value: { text: 'Question' } },
-          { type: 'RICH_TEXT', label: 'Back', value: { text: 'Answer' } },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Front',
+            data: { text: 'Question' },
+          },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Back',
+            data: { text: 'Answer' },
+          },
         ],
       });
 
@@ -169,20 +204,26 @@ describe('CardsService', () => {
   describe('update', () => {
     it('should replace steps and return updated card', async () => {
       const created = await service.create(testUserId, testDeckId, {
-        steps: [{ type: 'RICH_TEXT', label: 'Front', value: { text: 'Old' } }],
+        steps: [
+          {
+            stepTypeVersionId: versionId,
+            label: 'Front',
+            data: { text: 'Old' },
+          },
+        ],
       });
 
       const result = await service.update(testUserId, testDeckId, created.id, {
         steps: [
           {
-            type: 'RICH_TEXT',
+            stepTypeVersionId: versionId,
             label: 'New Front',
-            value: { text: 'Updated' },
+            data: { text: 'Updated' },
           },
           {
-            type: 'VIDEO',
-            label: 'Video',
-            value: { url: 'https://example.com/video.mp4' },
+            stepTypeVersionId: otherVersionId,
+            label: 'Position',
+            data: { fen: '8/8/8/8/8/8/8/8 w - - 0 1' },
           },
         ],
       });
@@ -190,8 +231,8 @@ describe('CardsService', () => {
       expect(result.id).toBe(created.id);
       expect(result.steps).toHaveLength(2);
       expect(result.steps[0].label).toBe('New Front');
-      expect(result.steps[0].value).toEqual({ text: 'Updated' });
-      expect(result.steps[1].type).toBe('VIDEO');
+      expect(result.steps[0].data).toEqual({ text: 'Updated' });
+      expect(result.steps[1].stepTypeVersionId).toBe(otherVersionId);
     });
 
     it('should throw NotFoundException when card does not exist', async () => {
@@ -202,7 +243,11 @@ describe('CardsService', () => {
           '00000000-0000-0000-0000-000000000000',
           {
             steps: [
-              { type: 'RICH_TEXT', label: 'Front', value: { text: 'Nope' } },
+              {
+                stepTypeVersionId: versionId,
+                label: 'Front',
+                data: { text: 'Nope' },
+              },
             ],
           },
         ),
@@ -214,7 +259,11 @@ describe('CardsService', () => {
     it('should delete card and its steps', async () => {
       const created = await service.create(testUserId, testDeckId, {
         steps: [
-          { type: 'RICH_TEXT', label: 'Front', value: { text: 'Delete me' } },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Front',
+            data: { text: 'Delete me' },
+          },
         ],
       });
 
@@ -323,6 +372,100 @@ describe('CardsService', () => {
     });
   });
 
+  describe('step type versions', () => {
+    const MISSING_ID = '00000000-0000-7000-8000-000000000000';
+    let ownVersionId: string;
+    let othersVersionId: string;
+
+    const stepWith = (stepTypeVersionId: string) => ({
+      stepTypeVersionId,
+      label: 'Front',
+      data: {},
+    });
+
+    beforeEach(async () => {
+      const [other] = await db
+        .insert(users)
+        .values({ email: 'owner@example.com' })
+        .returning();
+      ownVersionId = await insertStepTypeVersion(db, {
+        userId: testUserId,
+        name: 'Mine',
+      });
+      othersVersionId = await insertStepTypeVersion(db, {
+        userId: other.id,
+        name: 'Theirs',
+      });
+    });
+
+    it("should accept a version of the user's own step type", async () => {
+      const result = await service.create(testUserId, testDeckId, {
+        steps: [stepWith(ownVersionId), stepWith(versionId)],
+      });
+
+      expect(result.steps.map((step) => step.stepTypeVersionId)).toEqual([
+        ownVersionId,
+        versionId,
+      ]);
+    });
+
+    it("should reject a version of another user's step type on create", async () => {
+      await expect(
+        service.create(testUserId, testDeckId, {
+          steps: [stepWith(othersVersionId)],
+        }),
+      ).rejects.toThrow(new NotFoundException('Step type version not found'));
+
+      expect(await service.findAll(testUserId, testDeckId)).toEqual([]);
+    });
+
+    it('should reject a version that does not exist on create', async () => {
+      await expect(
+        service.create(testUserId, testDeckId, {
+          steps: [stepWith(versionId), stepWith(MISSING_ID)],
+        }),
+      ).rejects.toThrow(new NotFoundException('Step type version not found'));
+    });
+
+    it('should accept one version used by several steps, written in either case', async () => {
+      const result = await service.create(testUserId, testDeckId, {
+        steps: [stepWith(versionId), stepWith(versionId.toUpperCase())],
+      });
+
+      expect(result.steps.map((step) => step.stepTypeVersionId)).toEqual([
+        versionId,
+        versionId,
+      ]);
+    });
+
+    it("should reject moving a kept step to another user's version", async () => {
+      const card = await service.create(testUserId, testDeckId, {
+        steps: [stepWith(versionId)],
+      });
+
+      await expect(
+        service.update(testUserId, testDeckId, card.id, {
+          steps: [{ ...stepWith(othersVersionId), id: card.steps[0].id }],
+        }),
+      ).rejects.toThrow(new NotFoundException('Step type version not found'));
+    });
+
+    it("should reject a version of another user's step type on update", async () => {
+      const card = await service.create(testUserId, testDeckId, {
+        steps: [stepWith(versionId)],
+      });
+
+      await expect(
+        service.update(testUserId, testDeckId, card.id, {
+          steps: [stepWith(othersVersionId)],
+        }),
+      ).rejects.toThrow(new NotFoundException('Step type version not found'));
+
+      const unchanged = await service.findOne(testUserId, testDeckId, card.id);
+      expect(unchanged.steps[0].stepTypeVersionId).toBe(versionId);
+    });
+  });
+
   describe('create - step validation', () => {
     const createWith = (step: unknown) =>
       service.create(testUserId, testDeckId, {
@@ -332,37 +475,47 @@ describe('CardsService', () => {
     it('should number steps from 1 in the order given', async () => {
       const result = await service.create(testUserId, testDeckId, {
         steps: [
-          { type: 'AUDIO', label: 'Pronunciation', value: { url: 'a.mp3' } },
-          { type: 'RICH_TEXT', label: 'Meaning', value: { text: 'brief' } },
-          { type: 'ANIMATION', label: 'Watch', value: { url: 'a.lottie' } },
+          {
+            stepTypeVersionId: otherVersionId,
+            label: 'Pronunciation',
+            data: { url: 'a.mp3' },
+          },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Meaning',
+            data: { text: 'brief' },
+          },
+          {
+            stepTypeVersionId: otherVersionId,
+            label: 'Watch',
+            data: { url: 'a.lottie' },
+          },
         ],
       });
 
       expect(result.steps.map((step) => step.position)).toEqual([1, 2, 3]);
-      expect(result.steps[2].type).toBe('ANIMATION');
+      expect(result.steps[2].stepTypeVersionId).toBe(otherVersionId);
     });
 
     it('should reject a step whose value is not a JSON object', async () => {
       await expect(
-        createWith({ type: 'RICH_TEXT', label: 'Front', value: 'text' }),
+        createWith({
+          stepTypeVersionId: versionId,
+          label: 'Front',
+          data: 'text',
+        }),
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('should reject an unknown step type', async () => {
-      await expect(
-        createWith({ type: 'HOLOGRAM', label: 'Front', value: {} }),
-      ).rejects.toThrow(BadRequestException);
+    it('should reject a step without a step type version', async () => {
+      await expect(createWith({ label: 'Front', data: {} })).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
     it('should reject a blank label', async () => {
       await expect(
-        createWith({ type: 'RICH_TEXT', label: '  ', value: {} }),
-      ).rejects.toThrow(BadRequestException);
-    });
-
-    it('should reject CUSTOM steps until step types can be created', async () => {
-      await expect(
-        createWith({ type: 'CUSTOM', label: 'Recorder', value: {} }),
+        createWith({ stepTypeVersionId: versionId, label: '  ', data: {} }),
       ).rejects.toThrow(BadRequestException);
     });
 
@@ -374,7 +527,7 @@ describe('CardsService', () => {
 
     it('should not create the card when a step is invalid', async () => {
       await expect(
-        createWith({ type: 'RICH_TEXT', label: 'Front', value: [] }),
+        createWith({ stepTypeVersionId: versionId, label: 'Front', data: [] }),
       ).rejects.toThrow(BadRequestException);
 
       expect(await service.findAll(testUserId, testDeckId)).toEqual([]);
@@ -385,8 +538,12 @@ describe('CardsService', () => {
     const createTwoStepCard = () =>
       service.create(testUserId, testDeckId, {
         steps: [
-          { type: 'RICH_TEXT', label: 'First', value: { text: '1' } },
-          { type: 'RICH_TEXT', label: 'Second', value: { text: '2' } },
+          { stepTypeVersionId: versionId, label: 'First', data: { text: '1' } },
+          {
+            stepTypeVersionId: versionId,
+            label: 'Second',
+            data: { text: '2' },
+          },
         ],
       });
 
@@ -396,8 +553,18 @@ describe('CardsService', () => {
 
       const result = await service.update(testUserId, testDeckId, created.id, {
         steps: [
-          { id: first.id, type: 'RICH_TEXT', label: 'Renamed', value: {} },
-          { id: second.id, type: 'RICH_TEXT', label: 'Second', value: {} },
+          {
+            id: first.id,
+            stepTypeVersionId: versionId,
+            label: 'Renamed',
+            data: {},
+          },
+          {
+            id: second.id,
+            stepTypeVersionId: versionId,
+            label: 'Second',
+            data: {},
+          },
         ],
       });
 
@@ -414,8 +581,18 @@ describe('CardsService', () => {
 
       const result = await service.update(testUserId, testDeckId, created.id, {
         steps: [
-          { id: second.id, type: 'RICH_TEXT', label: 'Second', value: {} },
-          { id: first.id, type: 'RICH_TEXT', label: 'First', value: {} },
+          {
+            id: second.id,
+            stepTypeVersionId: versionId,
+            label: 'Second',
+            data: {},
+          },
+          {
+            id: first.id,
+            stepTypeVersionId: versionId,
+            label: 'First',
+            data: {},
+          },
         ],
       });
 
@@ -434,9 +611,9 @@ describe('CardsService', () => {
           steps: [
             {
               id: other.steps[0].id,
-              type: 'RICH_TEXT',
+              stepTypeVersionId: versionId,
               label: 'Stolen',
-              value: {},
+              data: {},
             },
           ],
         }),
@@ -454,9 +631,9 @@ describe('CardsService', () => {
       const created = await createTwoStepCard();
       const step = {
         id: created.steps[0].id,
-        type: 'RICH_TEXT' as const,
+        stepTypeVersionId: versionId,
         label: 'Twice',
-        value: {},
+        data: {},
       };
 
       await expect(
@@ -470,13 +647,13 @@ describe('CardsService', () => {
   describe('update - concurrency', () => {
     it('should apply two simultaneous edits one after the other', async () => {
       const created = await service.create(testUserId, testDeckId, {
-        steps: [{ type: 'RICH_TEXT', label: 'Original', value: {} }],
+        steps: [{ stepTypeVersionId: versionId, label: 'Original', data: {} }],
       });
       const replaceWith = (prefix: string) =>
         service.update(testUserId, testDeckId, created.id, {
           steps: [
-            { type: 'RICH_TEXT', label: `${prefix} 1`, value: {} },
-            { type: 'RICH_TEXT', label: `${prefix} 2`, value: {} },
+            { stepTypeVersionId: versionId, label: `${prefix} 1`, data: {} },
+            { stepTypeVersionId: versionId, label: `${prefix} 2`, data: {} },
           ],
         });
 
@@ -492,7 +669,7 @@ describe('CardsService', () => {
   describe('remove - steps', () => {
     it("should keep the card's steps so it can be restored", async () => {
       const created = await service.create(testUserId, testDeckId, {
-        steps: [{ type: 'RICH_TEXT', label: 'Front', value: {} }],
+        steps: [{ stepTypeVersionId: versionId, label: 'Front', data: {} }],
       });
 
       await service.remove(testUserId, testDeckId, created.id);

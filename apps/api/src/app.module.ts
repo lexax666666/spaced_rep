@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth.module';
 import { DecksModule } from './decks/decks.module';
 import { CardsModule } from './cards/cards.module';
 import { CardTemplatesModule } from './card-templates/card-templates.module';
+import { StepTypesModule } from './step-types/step-types.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { CardTemplatesModule } from './card-templates/card-templates.module';
     DecksModule,
     CardsModule,
     CardTemplatesModule,
+    StepTypesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

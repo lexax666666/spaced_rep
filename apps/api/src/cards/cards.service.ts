@@ -12,6 +12,7 @@ import { CardsDao } from '../repositories/cards.dao';
 import { Step, StepsDao } from '../repositories/steps.dao';
 import { DecksDao } from '../repositories/decks.dao';
 import { CardTemplatesDao } from '../repositories/card-templates.dao';
+import { StepTypesDao } from '../repositories/step-types.dao';
 import {
   CreateCardDto,
   UpdateCardDto,
@@ -30,6 +31,7 @@ export class CardsService {
     private readonly stepsDao: StepsDao,
     private readonly decksDao: DecksDao,
     private readonly cardTemplatesDao: CardTemplatesDao,
+    private readonly stepTypesDao: StepTypesDao,
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
   ) {}
 
@@ -64,6 +66,8 @@ export class CardsService {
       if (!liveDeck) {
         throw new NotFoundException('Deck not found');
       }
+
+      await this.assertStepTypeVersionsUsable(userId, stepInputs, tx);
 
       const card = await this.cardsDao.insertCard(
         { userId, deckId, templateId },
@@ -145,6 +149,8 @@ export class CardsService {
         );
       }
 
+      await this.assertStepTypeVersionsUsable(userId, stepInputs, tx);
+
       const cardSteps = await this.stepsDao.syncSteps(cardId, stepInputs, tx);
 
       return { ...card, steps: cardSteps };
@@ -174,6 +180,27 @@ export class CardsService {
     }
 
     return card;
+  }
+
+  /**
+   * Every step must point at a version of a built-in step type or of one the
+   * user owns. Another user's version and a missing one get the same answer.
+   */
+  private async assertStepTypeVersionsUsable(
+    userId: string,
+    stepInputs: { stepTypeVersionId: string }[],
+    tx: NodePgDatabase,
+  ): Promise<void> {
+    // Postgres reads a UUID in either case, so compare them in one.
+    const wanted = new Set(
+      stepInputs.map((step) => step.stepTypeVersionId.toLowerCase()),
+    );
+    const usable = new Set(
+      await this.stepTypesDao.findUsableVersionIds(userId, [...wanted], tx),
+    );
+    if ([...wanted].some((id) => !usable.has(id))) {
+      throw new NotFoundException('Step type version not found');
+    }
   }
 
   private async resolveTemplateId(

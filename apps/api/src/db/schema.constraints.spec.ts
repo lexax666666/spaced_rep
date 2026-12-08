@@ -4,11 +4,11 @@ import { eq } from 'drizzle-orm';
 import {
   MAX_STEP_CODE_LENGTH,
   cards,
-  customStepTypeVersions,
-  customStepTypes,
   decks,
   reviewLogs,
   reviewStepResults,
+  stepTypeVersions,
+  stepTypes,
   steps,
   users,
 } from '@repo/db';
@@ -21,13 +21,35 @@ describe('schema constraints', () => {
   let versionId: string;
   let stepTypeId: string;
 
-  const richTextStep = (position: number) => ({
+  const stepAt = (position: number) => ({
     cardId,
     position,
-    type: 'RICH_TEXT' as const,
+    stepTypeVersionId: versionId,
     label: `Step ${position}`,
-    value: {},
+    data: {},
   });
+
+  const insertReviewLog = async (seed?: number) => {
+    const [log] = await db
+      .insert(reviewLogs)
+      .values({
+        cardId,
+        userId,
+        rating: 'GOOD',
+        state: 'NEW',
+        dueAt: new Date(),
+        stability: 0,
+        difficulty: 0,
+        elapsedDays: 0,
+        lastElapsedDays: 0,
+        scheduledDays: 0,
+        learningStep: 0,
+        reviewedAt: new Date(),
+        seed,
+      })
+      .returning();
+    return log;
+  };
 
   beforeAll(() => {
     db = getTestDatabase();
@@ -59,72 +81,60 @@ describe('schema constraints', () => {
     cardId = card.id;
 
     const [stepType] = await db
-      .insert(customStepTypes)
+      .insert(stepTypes)
       .values({ userId, name: 'Pronunciation recorder' })
       .returning();
     stepTypeId = stepType.id;
 
     const [version] = await db
-      .insert(customStepTypeVersions)
+      .insert(stepTypeVersions)
       .values({ stepTypeId, version: 1, html: '<button>Record</button>' })
       .returning();
     versionId = version.id;
   });
 
   describe('steps', () => {
-    it('should accept a CUSTOM step that references a version', async () => {
-      const [step] = await db
-        .insert(steps)
-        .values({
-          ...richTextStep(1),
-          type: 'CUSTOM',
-          customStepTypeVersionId: versionId,
-        })
-        .returning();
+    it('should accept a step that references a version', async () => {
+      const [step] = await db.insert(steps).values(stepAt(1)).returning();
 
-      expect(step.customStepTypeVersionId).toBe(versionId);
+      expect(step.stepTypeVersionId).toBe(versionId);
     });
 
-    it('should reject a CUSTOM step without a version', async () => {
-      await expect(
-        db.insert(steps).values({ ...richTextStep(1), type: 'CUSTOM' }),
-      ).rejects.toThrow();
-    });
-
-    it('should reject a built-in step that references a version', async () => {
+    it('should reject a step without a version', async () => {
       await expect(
         db
           .insert(steps)
-          .values({ ...richTextStep(1), customStepTypeVersionId: versionId }),
+          .values({ ...stepAt(1), stepTypeVersionId: null as never }),
       ).rejects.toThrow();
     });
 
-    it('should reject an unknown step type', async () => {
+    it('should reject a step whose version does not exist', async () => {
       await expect(
-        db
-          .insert(steps)
-          .values({ ...richTextStep(1), type: 'HOLOGRAM' as never }),
+        db.insert(steps).values({
+          ...stepAt(1),
+          stepTypeVersionId: '00000000-0000-7000-8000-000000000000',
+        }),
       ).rejects.toThrow();
     });
 
-    it('should reject a value that is not a JSON object', async () => {
+    it('should reject data that is not a JSON object', async () => {
       await expect(
-        db.insert(steps).values({ ...richTextStep(1), value: ['a'] }),
+        db.insert(steps).values({ ...stepAt(1), data: ['a'] }),
       ).rejects.toThrow();
     });
 
     it('should reject a position below 1', async () => {
-      await expect(db.insert(steps).values(richTextStep(0))).rejects.toThrow();
+      await expect(db.insert(steps).values(stepAt(0))).rejects.toThrow();
     });
 
     it('should reject two steps of one card at the same position', async () => {
       await expect(
-        db.insert(steps).values([richTextStep(1), richTextStep(1)]),
+        db.insert(steps).values([stepAt(1), stepAt(1)]),
       ).rejects.toThrow();
     });
 
     it('should be deleted together with their card', async () => {
-      await db.insert(steps).values(richTextStep(1));
+      await db.insert(steps).values(stepAt(1));
 
       await db.delete(cards).where(eq(cards.id, cardId));
 
@@ -132,49 +142,40 @@ describe('schema constraints', () => {
     });
   });
 
-  describe('custom step type versions', () => {
-    const insertCustomStep = () =>
-      db.insert(steps).values({
-        ...richTextStep(1),
-        type: 'CUSTOM',
-        customStepTypeVersionId: versionId,
-      });
+  describe('step type versions', () => {
+    const insertStep = () => db.insert(steps).values(stepAt(1));
 
     it('should not be deletable while a step uses them', async () => {
-      await insertCustomStep();
+      await insertStep();
 
       await expect(
-        db
-          .delete(customStepTypeVersions)
-          .where(eq(customStepTypeVersions.id, versionId)),
+        db.delete(stepTypeVersions).where(eq(stepTypeVersions.id, versionId)),
       ).rejects.toThrow();
     });
 
     it('should block deleting their step type while a step uses them', async () => {
-      await insertCustomStep();
+      await insertStep();
 
       await expect(
-        db.delete(customStepTypes).where(eq(customStepTypes.id, stepTypeId)),
+        db.delete(stepTypes).where(eq(stepTypes.id, stepTypeId)),
       ).rejects.toThrow();
     });
 
     it('should be deleted with their step type when unused', async () => {
-      await db
-        .delete(customStepTypes)
-        .where(eq(customStepTypes.id, stepTypeId));
+      await db.delete(stepTypes).where(eq(stepTypes.id, stepTypeId));
 
-      expect(await db.select().from(customStepTypeVersions)).toEqual([]);
+      expect(await db.select().from(stepTypeVersions)).toEqual([]);
     });
 
     it('should reject a repeated version number for one step type', async () => {
       await expect(
-        db.insert(customStepTypeVersions).values({ stepTypeId, version: 1 }),
+        db.insert(stepTypeVersions).values({ stepTypeId, version: 1 }),
       ).rejects.toThrow();
     });
 
     it('should reject code longer than the cap', async () => {
       await expect(
-        db.insert(customStepTypeVersions).values({
+        db.insert(stepTypeVersions).values({
           stepTypeId,
           version: 2,
           js: 'x'.repeat(MAX_STEP_CODE_LENGTH + 1),
@@ -182,42 +183,140 @@ describe('schema constraints', () => {
       ).rejects.toThrow();
     });
 
+    it('should default to asking for no permissions and having no sample data', async () => {
+      const [version] = await db
+        .insert(stepTypeVersions)
+        .values({ stepTypeId, version: 2 })
+        .returning();
+
+      expect(version.permissions).toEqual([]);
+      expect(version.sampleData).toEqual({});
+    });
+
+    it('should accept a known permission', async () => {
+      const [version] = await db
+        .insert(stepTypeVersions)
+        .values({ stepTypeId, version: 2, permissions: ['microphone'] })
+        .returning();
+
+      expect(version.permissions).toEqual(['microphone']);
+    });
+
+    it('should reject an unknown permission', async () => {
+      await expect(
+        db.insert(stepTypeVersions).values({
+          stepTypeId,
+          version: 2,
+          permissions: ['microphone', 'camera' as never],
+        }),
+      ).rejects.toThrow();
+    });
+
+    it('should reject sample data that is not a JSON object', async () => {
+      await expect(
+        db
+          .insert(stepTypeVersions)
+          .values({ stepTypeId, version: 2, sampleData: [] }),
+      ).rejects.toThrow();
+    });
+
     it('should reject a field schema that is not a JSON object', async () => {
       await expect(
         db
-          .insert(customStepTypeVersions)
+          .insert(stepTypeVersions)
           .values({ stepTypeId, version: 2, fieldSchema: [] }),
       ).rejects.toThrow();
     });
   });
 
-  describe('review step results', () => {
-    it('should be deleted together with their step', async () => {
-      const [step] = await db.insert(steps).values(richTextStep(1)).returning();
-      const [log] = await db
-        .insert(reviewLogs)
-        .values({
-          cardId,
-          userId,
-          rating: 'GOOD',
-          state: 'NEW',
-          dueAt: new Date(),
-          stability: 0,
-          difficulty: 0,
-          elapsedDays: 0,
-          lastElapsedDays: 0,
-          scheduledDays: 0,
-          learningStep: 0,
-          reviewedAt: new Date(),
-        })
+  describe('step types', () => {
+    it('should accept a built-in step type, which has no owner', async () => {
+      const [builtIn] = await db
+        .insert(stepTypes)
+        .values({ name: 'FLASH_CARD_GENERAL' })
         .returning();
-      await db
-        .insert(reviewStepResults)
-        .values({ reviewLogId: log.id, stepId: step.id, outcome: 'SKIPPED' });
 
-      await db.delete(steps).where(eq(steps.id, step.id));
+      expect(builtIn.userId).toBeNull();
+    });
+
+    it('should reject two built-in step types with one name', async () => {
+      await db.insert(stepTypes).values({ name: 'FLASH_CARD_GENERAL' });
+
+      await expect(
+        db.insert(stepTypes).values({ name: 'FLASH_CARD_GENERAL' }),
+      ).rejects.toThrow();
+    });
+
+    it('should let a user name a step type like a built-in one', async () => {
+      await db.insert(stepTypes).values({ name: 'FLASH_CARD_GENERAL' });
+
+      const [own] = await db
+        .insert(stepTypes)
+        .values({ userId, name: 'FLASH_CARD_GENERAL' })
+        .returning();
+
+      expect(own.userId).toBe(userId);
+    });
+  });
+
+  describe('review step results', () => {
+    const insertStepAndLog = async () => {
+      const [step] = await db.insert(steps).values(stepAt(1)).returning();
+      const log = await insertReviewLog();
+      return { reviewLogId: log.id, stepId: step.id };
+    };
+
+    it('should be deleted together with their step', async () => {
+      const ids = await insertStepAndLog();
+      await db.insert(reviewStepResults).values({ ...ids, outcome: 'SKIPPED' });
+
+      await db.delete(steps).where(eq(steps.id, ids.stepId));
 
       expect(await db.select().from(reviewStepResults)).toEqual([]);
+    });
+
+    it('should have no rating and no score unless given', async () => {
+      const ids = await insertStepAndLog();
+
+      const [result] = await db
+        .insert(reviewStepResults)
+        .values({ ...ids, outcome: 'SKIPPED' })
+        .returning();
+
+      expect(result.rating).toBeNull();
+      expect(result.score).toBeNull();
+    });
+
+    it('should store the rating and the score of a step', async () => {
+      const ids = await insertStepAndLog();
+
+      const [result] = await db
+        .insert(reviewStepResults)
+        .values({ ...ids, outcome: 'PASSED', rating: 'HARD', score: 0.75 })
+        .returning();
+
+      expect(result.rating).toBe('HARD');
+      expect(result.score).toBe(0.75);
+    });
+
+    it.each([-0.1, 1.1])('should reject a score of %s', async (score) => {
+      const ids = await insertStepAndLog();
+
+      await expect(
+        db
+          .insert(reviewStepResults)
+          .values({ ...ids, outcome: 'PASSED', rating: 'GOOD', score }),
+      ).rejects.toThrow();
+    });
+  });
+
+  describe('review logs', () => {
+    it('should store the seed of a review', async () => {
+      expect((await insertReviewLog(42)).seed).toBe(42);
+    });
+
+    it('should have no seed unless given', async () => {
+      expect((await insertReviewLog()).seed).toBeNull();
     });
   });
 });

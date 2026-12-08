@@ -1,7 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { StepsDao } from './steps.dao';
 import { DRIZZLE_DB } from '../db/database.module';
-import { getTestDatabase, clearAllTables } from '../test/test-helpers';
+import {
+  getTestDatabase,
+  clearAllTables,
+  insertStepTypeVersion,
+} from '../test/test-helpers';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { users, decks, cards } from '@repo/db';
 
@@ -11,6 +15,7 @@ describe('StepsDao', () => {
   let testUserId: string;
   let testDeckId: string;
   let testCardId: string;
+  let versionId: string;
 
   const insertCard = async (): Promise<string> => {
     const result = await db
@@ -21,9 +26,9 @@ describe('StepsDao', () => {
   };
 
   const richText = (label: string) => ({
-    type: 'RICH_TEXT' as const,
+    stepTypeVersionId: versionId,
     label,
-    value: { text: label },
+    data: { text: label },
   });
 
   beforeAll(() => {
@@ -32,6 +37,7 @@ describe('StepsDao', () => {
 
   beforeEach(async () => {
     await clearAllTables(db);
+    versionId = await insertStepTypeVersion(db);
 
     const userResult = await db
       .insert(users)
@@ -75,9 +81,8 @@ describe('StepsDao', () => {
       ]);
       expect(result[0].id).toBeDefined();
       expect(result[0].cardId).toBe(testCardId);
-      expect(result[0].type).toBe('RICH_TEXT');
-      expect(result[0].value).toEqual({ text: 'Pronunciation' });
-      expect(result[0].customStepTypeVersionId).toBeNull();
+      expect(result[0].stepTypeVersionId).toBe(versionId);
+      expect(result[0].data).toEqual({ text: 'Pronunciation' });
     });
 
     it('should return empty array when given empty array', async () => {
@@ -140,7 +145,7 @@ describe('StepsDao', () => {
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe(original.id);
       expect(result[0].label).toBe('New label');
-      expect(result[0].value).toEqual({ text: 'New label' });
+      expect(result[0].data).toEqual({ text: 'New label' });
     });
 
     it('should swap the positions of two steps', async () => {

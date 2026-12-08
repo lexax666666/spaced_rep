@@ -1,0 +1,1 @@
+ALTER TABLE "step_types" ALTER COLUMN "user_id" DROP NOT NULL;

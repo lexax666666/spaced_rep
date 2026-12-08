@@ -8,7 +8,11 @@ import { ReviewLogsDao } from '../repositories/review-logs.dao';
 import { StepsDao } from '../repositories/steps.dao';
 import { ReviewStepResultsDao } from '../repositories/review-step-results.dao';
 import { DRIZZLE_DB } from '../db/database.module';
-import { getTestDatabase, clearAllTables } from '../test/test-helpers';
+import {
+  getTestDatabase,
+  clearAllTables,
+  insertStepTypeVersion,
+} from '../test/test-helpers';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   users,
@@ -488,19 +492,21 @@ describe('ReviewsService', () => {
   });
 
   describe('reviewCard - Step Results', () => {
-    const insertSteps = async (cardId: string, labels: string[]) =>
-      db
+    const insertSteps = async (cardId: string, labels: string[]) => {
+      const versionId = await insertStepTypeVersion(db);
+      return db
         .insert(steps)
         .values(
           labels.map((label, index) => ({
             cardId,
             position: index + 1,
-            type: 'RICH_TEXT' as const,
+            stepTypeVersionId: versionId,
             label,
-            value: { text: label },
+            data: { text: label },
           })),
         )
         .returning();
+    };
 
     it('should record every step as passed when none is missed', async () => {
       const cardSteps = await insertSteps(testCardId, ['Meaning', 'Sentence']);
