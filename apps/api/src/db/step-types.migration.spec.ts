@@ -3,13 +3,15 @@ import path from 'node:path';
 import { Client } from 'pg';
 import { migrationsFolder } from '@repo/db';
 
-// Migrations 0006 to 0009 turn every step into a step of a step type, and
-// 0010 then replaces the built-in step types and removes the cards made so
-// far. This test runs them over rows written in the shape the tables had
-// before, in a database of its own so the shared test database is left alone.
+// Migrations 0006 to 0009 turn every step into a step of a step type, 0010
+// then replaces the built-in step types and removes the cards made so far, and
+// 0011 drops has_answer. This test runs them over rows written in the shape
+// the tables had before, in a database of its own so the shared test database
+// is left alone.
 const DATABASE_NAME = 'step_types_migration_test';
 const LAST_OLD_MIGRATION = 5;
 const LAST_CONVERSION_MIGRATION = 9;
+const BUILT_INS_MIGRATION = 10;
 
 const USER_ID = '00000000-0000-7000-8000-000000000001';
 const DECK_ID = '00000000-0000-7000-8000-000000000002';
@@ -281,14 +283,13 @@ describe('step types migrations', () => {
     beforeAll(async () => {
       await seedBinnedCard();
       await applyMigrations(
-        readJournal().filter((entry) => entry.idx > LAST_CONVERSION_MIGRATION),
+        readJournal().filter((entry) => entry.idx === BUILT_INS_MIGRATION),
       );
     });
 
     it('should leave FLASH_CARD_GENERAL and CHESS as the only built-in step types, each with a version 1 that has no code', async () => {
       const result = await client.query(
-        `SELECT step_types.name, step_type_versions.version,
-                step_type_versions.js, step_type_versions.has_answer
+        `SELECT step_types.name, step_type_versions.version, step_type_versions.js
          FROM step_types
          JOIN step_type_versions ON step_type_versions.step_type_id = step_types.id
          WHERE step_types.user_id IS NULL
@@ -296,8 +297,8 @@ describe('step types migrations', () => {
       );
 
       expect(result.rows).toEqual([
-        { name: 'CHESS', version: 1, js: '', has_answer: true },
-        { name: 'FLASH_CARD_GENERAL', version: 1, js: '', has_answer: true },
+        { name: 'CHESS', version: 1, js: '' },
+        { name: 'FLASH_CARD_GENERAL', version: 1, js: '' },
       ]);
     });
 
@@ -365,6 +366,44 @@ describe('step types migrations', () => {
           ],
         },
       ]);
+    });
+  });
+
+  // Runs last, on the same database as the blocks above.
+  describe('0011: a version no longer says whether it has an answer', () => {
+    const hasAnswerColumns = async () =>
+      (
+        await client.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_schema = 'public'
+             AND table_name = 'step_type_versions'
+             AND column_name = 'has_answer'`,
+        )
+      ).rowCount;
+    const versionCount = async () =>
+      (
+        await client.query<{ count: string }>(
+          `SELECT count(*) FROM step_type_versions`,
+        )
+      ).rows[0].count;
+
+    let columnsBefore: number | null;
+    let versionsBefore: string;
+
+    beforeAll(async () => {
+      columnsBefore = await hasAnswerColumns();
+      versionsBefore = await versionCount();
+      await applyMigrations(
+        readJournal().filter((entry) => entry.idx > BUILT_INS_MIGRATION),
+      );
+    });
+
+    it('should drop has_answer and keep every version', async () => {
+      expect(columnsBefore).toBe(1);
+      expect(versionsBefore).not.toBe('0');
+
+      expect(await hasAnswerColumns()).toBe(0);
+      expect(await versionCount()).toBe(versionsBefore);
     });
   });
 });

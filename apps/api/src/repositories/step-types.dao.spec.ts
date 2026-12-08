@@ -75,7 +75,6 @@ describe('StepTypesDao', () => {
         .values({
           stepTypeId: own.stepTypeId,
           version: 2,
-          hasAnswer: false,
           permissions: ['microphone'],
           fieldSchema: { type: 'object' },
           sampleData: { text: 'Bonjour' },
@@ -87,7 +86,6 @@ describe('StepTypesDao', () => {
       expect(result[0].latestVersion).toEqual({
         id: second.id,
         version: 2,
-        hasAnswer: false,
         permissions: ['microphone'],
         fieldSchema: { type: 'object' },
         sampleData: { text: 'Bonjour' },

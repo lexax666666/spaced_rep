@@ -183,13 +183,12 @@ describe('schema constraints', () => {
       ).rejects.toThrow();
     });
 
-    it('should default to having an answer and asking for no permissions', async () => {
+    it('should default to asking for no permissions and having no sample data', async () => {
       const [version] = await db
         .insert(stepTypeVersions)
         .values({ stepTypeId, version: 2 })
         .returning();
 
-      expect(version.hasAnswer).toBe(true);
       expect(version.permissions).toEqual([]);
       expect(version.sampleData).toEqual({});
     });

@@ -218,14 +218,15 @@ export const stepTypeVersions = pgTable(
     version: integer('version').notNull(),
     html: text('html').notNull().default(''),
     css: text('css').notNull().default(''),
-    // Defines render({ data, seed, root, step }), which draws the step.
+    // Defines render({ data, seed, root, step, mode }), which draws the step.
+    // The app always passes a mode: 'review' asks, and the user answers;
+    // 'context' shows the step with its answer and nothing to do. The step's
+    // code treats any other mode as 'context'.
     js: text('js').notNull().default(''),
     // JSON Schema describing the data each step must supply in steps.data.
     fieldSchema: jsonb('field_schema')
       .notNull()
       .default(sql`'{}'::jsonb`),
-    // False for a note: the step shows something and there is nothing to rate.
-    hasAnswer: boolean('has_answer').notNull().default(true),
     // The app services this code may call, for example the microphone.
     permissions: text('permissions')
       .array()

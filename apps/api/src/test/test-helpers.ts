@@ -55,7 +55,6 @@ export interface TestStepTypeOptions {
   // Omit or pass null for a built-in type, which has no owner.
   userId?: string | null;
   name?: string;
-  hasAnswer?: boolean;
 }
 
 /** Inserts a step type with its version 1 and returns that version's id. */
@@ -72,11 +71,7 @@ export async function insertStepTypeVersion(
     .returning();
   const [version] = await db
     .insert(stepTypeVersions)
-    .values({
-      stepTypeId: stepType.id,
-      version: 1,
-      hasAnswer: options.hasAnswer ?? true,
-    })
+    .values({ stepTypeId: stepType.id, version: 1 })
     .returning();
 
   return version.id;

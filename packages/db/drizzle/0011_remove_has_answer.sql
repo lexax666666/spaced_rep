@@ -1,0 +1,1 @@
+ALTER TABLE "step_type_versions" DROP COLUMN "has_answer";

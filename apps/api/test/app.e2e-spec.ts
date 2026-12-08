@@ -430,7 +430,6 @@ describe('App (e2e)', () => {
       expect(res.body[0].latestVersion).toMatchObject({
         id: flashCardVersionId,
         version: 1,
-        hasAnswer: true,
         permissions: [],
         fieldSchema: {},
         sampleData: {},

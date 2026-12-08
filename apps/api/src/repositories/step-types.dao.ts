@@ -21,7 +21,6 @@ export type StepTypeVersionSummary = Pick<
   StepTypeVersion,
   | 'id'
   | 'version'
-  | 'hasAnswer'
   | 'permissions'
   | 'fieldSchema'
   | 'sampleData'
@@ -60,7 +59,6 @@ export class StepTypesDao {
         id: stepTypeVersions.id,
         stepTypeId: stepTypeVersions.stepTypeId,
         version: stepTypeVersions.version,
-        hasAnswer: stepTypeVersions.hasAnswer,
         permissions: stepTypeVersions.permissions,
         fieldSchema: stepTypeVersions.fieldSchema,
         sampleData: stepTypeVersions.sampleData,
