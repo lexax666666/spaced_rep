@@ -10,7 +10,7 @@
     "test": "turbo run test"
   },
   "devDependencies": {
-    "prettier": "3.6.2",
-    "turbo": "2.11.11"
+    "prettier": "3.10.2",
+    "turbo": "2.11.13"
   }
 }
