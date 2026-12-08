@@ -71,6 +71,13 @@
       "when": 1796687399756,
       "tag": "0009_steps_require_step_type",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796761583081,
+      "tag": "0010_flash_card_and_chess_built_ins",
+      "breakpoints": true
     }
   ]
 }

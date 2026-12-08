@@ -35,9 +35,9 @@ describe('CardTemplatesDao', () => {
       .insert(cardTemplates)
       .values([
         {
-          name: 'Vocabulary',
+          name: 'Standard flashcard',
           stepDefinitions: [
-            { stepTypeVersionId: VERSION_ID, label: 'Meaning' },
+            { stepTypeVersionId: VERSION_ID, label: 'Flashcard' },
           ],
         },
         { name: 'Mine', userId },
@@ -59,7 +59,7 @@ describe('CardTemplatesDao', () => {
 
       expect(result.map((template) => template.name)).toEqual([
         'Mine',
-        'Vocabulary',
+        'Standard flashcard',
       ]);
     });
 
@@ -67,7 +67,7 @@ describe('CardTemplatesDao', () => {
       const result = await dao.getTemplateForUser(userId, builtInId);
 
       expect(result?.stepDefinitions).toEqual([
-        { stepTypeVersionId: VERSION_ID, label: 'Meaning' },
+        { stepTypeVersionId: VERSION_ID, label: 'Flashcard' },
       ]);
     });
   });

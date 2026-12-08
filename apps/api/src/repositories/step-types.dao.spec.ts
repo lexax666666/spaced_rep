@@ -35,7 +35,9 @@ describe('StepTypesDao', () => {
     userId = insertedUsers[0].id;
     otherUserId = insertedUsers[1].id;
 
-    builtInVersionId = await insertStepTypeVersion(db, { name: 'Rich text' });
+    builtInVersionId = await insertStepTypeVersion(db, {
+      name: 'FLASH_CARD_GENERAL',
+    });
     ownVersionId = await insertStepTypeVersion(db, {
       userId,
       name: 'Chess move',
@@ -58,7 +60,7 @@ describe('StepTypesDao', () => {
 
       expect(result.map((stepType) => stepType.name)).toEqual([
         'Chess move',
-        'Rich text',
+        'FLASH_CARD_GENERAL',
       ]);
       expect(result.map((stepType) => stepType.userId)).toEqual([userId, null]);
     });
@@ -95,13 +97,13 @@ describe('StepTypesDao', () => {
     });
 
     it("should list a user's step type named like a built-in one beside it", async () => {
-      await insertStepTypeVersion(db, { userId, name: 'Rich text' });
+      await insertStepTypeVersion(db, { userId, name: 'FLASH_CARD_GENERAL' });
 
       const result = await dao.getStepTypesForUser(userId);
 
       expect(
         result
-          .filter((stepType) => stepType.name === 'Rich text')
+          .filter((stepType) => stepType.name === 'FLASH_CARD_GENERAL')
           .map((stepType) => stepType.userId)
           .sort(),
       ).toEqual([null, userId].sort());

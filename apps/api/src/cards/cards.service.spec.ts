@@ -38,8 +38,8 @@ describe('CardsService', () => {
 
   beforeEach(async () => {
     await clearAllTables(db);
-    versionId = await insertStepTypeVersion(db, { name: 'Rich text' });
-    otherVersionId = await insertStepTypeVersion(db, { name: 'Video' });
+    versionId = await insertStepTypeVersion(db, { name: 'FLASH_CARD_GENERAL' });
+    otherVersionId = await insertStepTypeVersion(db, { name: 'CHESS' });
 
     // Create a test user
     const userResult = await db
@@ -222,8 +222,8 @@ describe('CardsService', () => {
           },
           {
             stepTypeVersionId: otherVersionId,
-            label: 'Video',
-            data: { url: 'https://example.com/video.mp4' },
+            label: 'Position',
+            data: { fen: '8/8/8/8/8/8/8/8 w - - 0 1' },
           },
         ],
       });

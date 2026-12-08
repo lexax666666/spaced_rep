@@ -67,7 +67,7 @@ export async function insertStepTypeVersion(
     .insert(stepTypes)
     .values({
       userId: options.userId ?? null,
-      name: options.name ?? 'Rich text',
+      name: options.name ?? 'FLASH_CARD_GENERAL',
     })
     .returning();
   const [version] = await db

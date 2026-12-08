@@ -15,7 +15,7 @@ describe('App (e2e)', () => {
   let deckId: string;
   let cardId: string;
   // Version 1 of a built-in step type, inserted below.
-  let richTextVersionId: string;
+  let flashCardVersionId: string;
 
   beforeAll(async () => {
     // Set env vars so ConfigService picks them up
@@ -45,14 +45,14 @@ describe('App (e2e)', () => {
     // The migration seeds built-in step types, but the truncate above removes
     // them: step_types references users.
     const stepType = await pool.query<{ id: string }>(
-      `INSERT INTO step_types (name) VALUES ('Rich text') RETURNING id`,
+      `INSERT INTO step_types (name) VALUES ('FLASH_CARD_GENERAL') RETURNING id`,
     );
     const version = await pool.query<{ id: string }>(
       `INSERT INTO step_type_versions (step_type_id, version)
        VALUES ($1, 1) RETURNING id`,
       [stepType.rows[0].id],
     );
-    richTextVersionId = version.rows[0].id;
+    flashCardVersionId = version.rows[0].id;
   });
 
   afterAll(async () => {
@@ -227,12 +227,12 @@ describe('App (e2e)', () => {
         .send({
           steps: [
             {
-              stepTypeVersionId: richTextVersionId,
+              stepTypeVersionId: flashCardVersionId,
               label: 'front',
               data: { text: 'hello' },
             },
             {
-              stepTypeVersionId: richTextVersionId,
+              stepTypeVersionId: flashCardVersionId,
               label: 'back',
               data: { text: 'こんにちは' },
             },
@@ -280,12 +280,12 @@ describe('App (e2e)', () => {
         .send({
           steps: [
             {
-              stepTypeVersionId: richTextVersionId,
+              stepTypeVersionId: flashCardVersionId,
               label: 'front',
               data: { text: 'goodbye' },
             },
             {
-              stepTypeVersionId: richTextVersionId,
+              stepTypeVersionId: flashCardVersionId,
               label: 'back',
               data: { text: 'さようなら' },
             },
@@ -321,11 +321,11 @@ describe('App (e2e)', () => {
       // The migration seeds built-in templates, but the suite truncates them.
       const result = await pool.query<{ id: string }>(
         `INSERT INTO card_templates (name, step_definitions)
-         VALUES ('Vocabulary', $1::jsonb)
+         VALUES ('Standard flashcard', $1::jsonb)
          RETURNING id`,
         [
           JSON.stringify([
-            { stepTypeVersionId: richTextVersionId, label: 'Meaning' },
+            { stepTypeVersionId: flashCardVersionId, label: 'Flashcard' },
           ]),
         ],
       );
@@ -341,7 +341,7 @@ describe('App (e2e)', () => {
       expect(res.body).toHaveLength(1);
       expect(res.body[0].id).toBe(templateId);
       expect(res.body[0].stepDefinitions).toEqual([
-        { stepTypeVersionId: richTextVersionId, label: 'Meaning' },
+        { stepTypeVersionId: flashCardVersionId, label: 'Flashcard' },
       ]);
     });
 
@@ -353,8 +353,8 @@ describe('App (e2e)', () => {
           templateId,
           steps: [
             {
-              stepTypeVersionId: richTextVersionId,
-              label: 'Meaning',
+              stepTypeVersionId: flashCardVersionId,
+              label: 'Flashcard',
               data: { text: 'brief' },
             },
           ],
@@ -371,8 +371,8 @@ describe('App (e2e)', () => {
         .send({
           steps: [
             {
-              stepTypeVersionId: richTextVersionId,
-              label: 'Meaning',
+              stepTypeVersionId: flashCardVersionId,
+              label: 'Flashcard',
               data: 'text',
             },
           ],
@@ -386,7 +386,7 @@ describe('App (e2e)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .send({
           steps: [
-            { stepTypeVersionId: 'RICH_TEXT', label: 'Meaning', data: {} },
+            { stepTypeVersionId: 'RICH_TEXT', label: 'Flashcard', data: {} },
           ],
         })
         .expect(400);
@@ -400,7 +400,7 @@ describe('App (e2e)', () => {
           steps: [
             {
               stepTypeVersionId: '00000000-0000-7000-8000-000000000000',
-              label: 'Meaning',
+              label: 'Flashcard',
               data: {},
             },
           ],
@@ -425,10 +425,10 @@ describe('App (e2e)', () => {
         .expect(200);
 
       expect(res.body).toHaveLength(1);
-      expect(res.body[0].name).toBe('Rich text');
+      expect(res.body[0].name).toBe('FLASH_CARD_GENERAL');
       expect(res.body[0].userId).toBeNull();
       expect(res.body[0].latestVersion).toMatchObject({
-        id: richTextVersionId,
+        id: flashCardVersionId,
         version: 1,
         hasAnswer: true,
         permissions: [],
@@ -460,7 +460,7 @@ describe('App (e2e)', () => {
         .expect(200);
 
       expect((res.body as { name: string }[]).map((t) => t.name)).toEqual([
-        'Rich text',
+        'FLASH_CARD_GENERAL',
       ]);
     });
   });

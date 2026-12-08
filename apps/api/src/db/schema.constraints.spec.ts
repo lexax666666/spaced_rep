@@ -234,26 +234,26 @@ describe('schema constraints', () => {
     it('should accept a built-in step type, which has no owner', async () => {
       const [builtIn] = await db
         .insert(stepTypes)
-        .values({ name: 'Rich text' })
+        .values({ name: 'FLASH_CARD_GENERAL' })
         .returning();
 
       expect(builtIn.userId).toBeNull();
     });
 
     it('should reject two built-in step types with one name', async () => {
-      await db.insert(stepTypes).values({ name: 'Rich text' });
+      await db.insert(stepTypes).values({ name: 'FLASH_CARD_GENERAL' });
 
       await expect(
-        db.insert(stepTypes).values({ name: 'Rich text' }),
+        db.insert(stepTypes).values({ name: 'FLASH_CARD_GENERAL' }),
       ).rejects.toThrow();
     });
 
     it('should let a user name a step type like a built-in one', async () => {
-      await db.insert(stepTypes).values({ name: 'Rich text' });
+      await db.insert(stepTypes).values({ name: 'FLASH_CARD_GENERAL' });
 
       const [own] = await db
         .insert(stepTypes)
-        .values({ userId, name: 'Rich text' })
+        .values({ userId, name: 'FLASH_CARD_GENERAL' })
         .returning();
 
       expect(own.userId).toBe(userId);
