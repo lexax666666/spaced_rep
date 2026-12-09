@@ -505,6 +505,15 @@ describe('App (e2e)', () => {
       ownDeckId = (res.body as { id: string }).id;
     });
 
+    it('POST /decks — should return a JSON 400 for malformed JSON', async () => {
+      const res = await authed(request(app.getHttpServer()).post('/decks'))
+        .set('Content-Type', 'application/json')
+        .send('{"name":');
+
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ statusCode: 400 });
+    });
+
     it.each([
       ['an empty body', {}],
       ['an email that is not a string', { email: 5, password: 'password123' }],
