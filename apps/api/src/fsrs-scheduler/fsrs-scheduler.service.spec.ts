@@ -198,8 +198,8 @@ describe('FsrsSchedulerService', () => {
     });
 
     describe('2. Difficulty ($D$) Impact', () => {
-      // Already failing on main before the monorepo move. Marked so CI can pass; remove `.failing` once the scheduler behaviour is decided.
-      it.failing('should grow stability slower for Difficult cards when rated Good', () => {
+      // Already failing on main before the monorepo move. Marked so CI can pass; remove `.fails` once the scheduler behaviour is decided.
+      it.fails('should grow stability slower for Difficult cards when rated Good', () => {
         // Two cards: same stability, but one is "Easy" (D=1) and one is "Hard" (D=9)
         const easyCard: Card = {
           ...createEmptyCard(),
@@ -276,8 +276,8 @@ describe('FsrsSchedulerService', () => {
     });
 
     describe('3. State Impact', () => {
-      // Already failing on main before the monorepo move. Marked so CI can pass; remove `.failing` once the scheduler behaviour is decided.
-      it.failing('should ignore Stability math when State is Learning', () => {
+      // Already failing on main before the monorepo move. Marked so CI can pass; remove `.fails` once the scheduler behaviour is decided.
+      it.fails('should ignore Stability math when State is Learning', () => {
         // In Learning, intervals come from "steps", not the stability formula
         const learningCard: Card = {
           ...createEmptyCard(),

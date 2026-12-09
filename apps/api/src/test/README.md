@@ -4,15 +4,15 @@ This directory contains the setup and utilities for running integration tests wi
 
 ## How It Works
 
-1. **Global Setup** (`db-test-setup.ts`):
+1. **Global Setup** (`db-test-setup.ts`, Vitest `globalSetup`):
    - Runs once before all tests
    - Starts a PostgreSQL container using Testcontainers
    - Runs Drizzle migrations on the test database
-   - Sets `TEST_DATABASE_URL` environment variable
+   - Hands the container's URL to the test files with Vitest's `provide`
+   - Returns the teardown, which stops the container after the last test
 
-2. **Global Teardown** (`db-test-teardown.ts`):
-   - Runs once after all tests complete
-   - Stops and removes the PostgreSQL container
+2. **Database URL** (`test-database-url.ts`, a setup file):
+   - Reads that URL with `inject` and sets `TEST_DATABASE_URL` in each test file
 
 3. **Test Helpers** (`test-helpers.ts`):
    - `getTestDatabase()`: Get a connection to the test database
@@ -76,10 +76,7 @@ describe('YourDao', () => {
 pnpm --filter api test
 
 # Run tests in watch mode
-pnpm --filter api exec jest --watch
-
-# Run with coverage
-pnpm --filter api exec jest --coverage
+pnpm --filter api exec vitest
 
 # Run only DAO tests
 pnpm --filter api test decks.dao.spec.ts
@@ -103,5 +100,5 @@ pnpm --filter api test decks.dao.spec.ts
 - Subsequent runs use the cached image and are faster
 
 **Database connection errors**
-- Check that `TEST_DATABASE_URL` is being set by global setup
+- Check that global setup provided the URL and `test-database-url.ts` is in `setupFiles`
 - Verify migrations ran successfully

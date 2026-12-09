@@ -6,34 +6,44 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { migrationsFolder } from '@repo/db';
+import type { TestProject } from 'vitest/node';
 
-let container: StartedPostgreSqlContainer;
-let pool: Pool;
+declare module 'vitest' {
+  export interface ProvidedContext {
+    testDatabaseUrl: string;
+  }
+}
 
-export async function setupTestDatabase() {
-  container = await new PostgreSqlContainer('ghcr.io/fboulnois/pg_uuidv7:1.7.0')
+/**
+ * Vitest global setup: starts one Postgres container for the whole run, applies
+ * every migration, and hands its URL to the test files (read in
+ * test-database-url.ts). The returned function stops the container at the end.
+ */
+export default async function setupTestDatabase(
+  project: TestProject,
+): Promise<() => Promise<void>> {
+  const container: StartedPostgreSqlContainer = await new PostgreSqlContainer(
+    'ghcr.io/fboulnois/pg_uuidv7:1.7.0',
+  )
     .withExposedPorts(5432)
     .start();
 
   const connectionString = container.getConnectionUri();
 
-  // Set environment variable for tests
-  process.env.TEST_DATABASE_URL = connectionString;
-
-  // Run migrations
-  pool = new Pool({ connectionString });
-  const db = drizzle(pool);
-
-  await migrate(db, { migrationsFolder });
-
-  await pool.end();
-}
-
-export async function teardownTestDatabase() {
-  if (container) {
+  const pool = new Pool({ connectionString });
+  try {
+    await migrate(drizzle(pool), { migrationsFolder });
+  } catch (error) {
+    // The teardown below is not registered yet, so stop the container here.
     await container.stop();
+    throw error;
+  } finally {
+    await pool.end();
   }
-}
 
-// Export for jest global setup/teardown
-export default setupTestDatabase;
+  project.provide('testDatabaseUrl', connectionString);
+
+  return async () => {
+    await container.stop();
+  };
+}
