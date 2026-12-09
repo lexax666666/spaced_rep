@@ -5,6 +5,7 @@ import { App } from 'supertest/types';
 import { Pool } from 'pg';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
+import { setUpMcp } from './../src/mcp/mcp.setup';
 
 describe('App (e2e)', () => {
   let app: INestApplication<App>;
@@ -21,6 +22,8 @@ describe('App (e2e)', () => {
     // Set env vars so ConfigService picks them up
     process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
     process.env.JWT_SECRET = 'test-secret';
+    // No BETTER_AUTH_SECRET, as on a preview: it is derived from JWT_SECRET.
+    delete process.env.BETTER_AUTH_SECRET;
 
     // Create a non-SSL pool for testcontainer
     pool = new Pool({
@@ -34,7 +37,9 @@ describe('App (e2e)', () => {
       .useValue(pool)
       .compile();
 
-    app = moduleFixture.createNestApplication();
+    // Wired as main.ts wires it.
+    app = moduleFixture.createNestApplication({ bodyParser: false });
+    await setUpMcp(app);
     await app.init();
 
     // Clear all tables in FK-safe order

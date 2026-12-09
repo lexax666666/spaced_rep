@@ -7,6 +7,7 @@ import { AuthModule } from '../auth/auth.module';
 @Module({
   imports: [RepositoriesModule, AuthModule],
   providers: [StepTypesService],
+  exports: [StepTypesService],
   controllers: [StepTypesController],
 })
 export class StepTypesModule {}

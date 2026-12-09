@@ -12,14 +12,24 @@
     "test:e2e": "vitest run --config vitest.e2e.config.mts"
   },
   "dependencies": {
+    "@better-auth/cimd": "1.7.30",
+    "@better-auth/mcp": "1.7.30",
+    "@better-auth/oauth-provider": "1.7.30",
+    "@modelcontextprotocol/core": "2.4.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@nestjs/common": "11.1.10",
     "@nestjs/config": "4.0.2",
     "@nestjs/core": "11.1.10",
     "@nestjs/jwt": "11.0.2",
+    "@nestjs/microservices": "11.1.10",
     "@nestjs/platform-express": "11.1.10",
+    "@rekog/mcp-nest": "2.3.0",
     "@repo/db": "workspace:*",
     "bcrypt": "6.0.0",
-    "drizzle-orm": "0.45.1",
+    "better-auth": "1.7.30",
+    "drizzle-orm": "0.45.2",
+    "express": "5.2.1",
     "pg": "8.16.3",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
@@ -28,6 +38,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
     "@nestjs/cli": "11.0.14",
     "@nestjs/schematics": "11.0.9",
     "@nestjs/testing": "11.1.10",
