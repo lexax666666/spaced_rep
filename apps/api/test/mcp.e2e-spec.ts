@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { CARDS_VIEW_URI, MCP_APP_MIME_TYPE } from '@repo/mcp-ui/contract';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
 import { BETTER_AUTH, type BetterAuth } from './../src/mcp/better-auth';
@@ -261,11 +262,12 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the three tools with titles and hints', async () => {
+    it('should list the four tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_deck',
         'create_flashcard',
+        'list_cards',
         'list_decks',
       ]);
       for (const tool of tools) {
@@ -314,6 +316,78 @@ describe('MCP (e2e)', () => {
         arguments: { deckId: deck.rows[0].id, front: 'a', back: 'b' },
       });
       expect(result.isError).toBe(true);
+    });
+
+    it('should point list_cards at the cards view and describe its output', async () => {
+      const { tools } = await client.listTools();
+      const listCards = tools.find((tool) => tool.name === 'list_cards');
+      expect(listCards?._meta).toMatchObject({
+        ui: { resourceUri: CARDS_VIEW_URI },
+        'ui/resourceUri': CARDS_VIEW_URI,
+      });
+      expect(listCards?.outputSchema?.properties).toHaveProperty('cards');
+      expect(listCards?.annotations?.readOnlyHint).toBe(true);
+    });
+
+    it('should serve the cards view as one self-contained MCP App page', async () => {
+      const { resources } = await client.listResources();
+      expect(resources).toContainEqual(
+        expect.objectContaining({ uri: CARDS_VIEW_URI, mimeType: MCP_APP_MIME_TYPE }),
+      );
+
+      const { contents } = await client.readResource({ uri: CARDS_VIEW_URI });
+      expect(contents).toHaveLength(1);
+      const [page] = contents as { uri: string; mimeType: string; text: string }[];
+      expect(page.uri).toBe(CARDS_VIEW_URI);
+      expect(page.mimeType).toBe(MCP_APP_MIME_TYPE);
+      expect(page.text).toContain('<script type="module"');
+      // Everything is inlined: the page loads nothing from anywhere.
+      expect(page.text).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
+    });
+
+    it("should list a deck's cards as structured content for the view", async () => {
+      const deck = toolJson<{ id: string }>(
+        await client.callTool({ name: 'create_deck', arguments: { name: 'French' } }),
+      );
+      for (const [front, back] of [['le chien', 'the dog'], ['le chat', 'the cat']]) {
+        await client.callTool({ name: 'create_flashcard', arguments: { deckId: deck.id, front, back } });
+      }
+
+      const result = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.id } });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual({
+        deck: { id: deck.id, name: 'French' },
+        // Newest first, the order the api's card list uses.
+        cards: [
+          { id: expect.any(String), steps: [{ label: 'Flashcard', front: 'le chat', back: 'the cat' }] },
+          { id: expect.any(String), steps: [{ label: 'Flashcard', front: 'le chien', back: 'the dog' }] },
+        ],
+        total: 2,
+      });
+      // Hosts that show no view still get the cards as text.
+      const [block] = result.content as { type: string; text: string }[];
+      expect(block.text).toContain('le chien');
+
+      const first = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.id, limit: 1 } });
+      expect(first.structuredContent).toMatchObject({ cards: [{ steps: [{ front: 'le chat' }] }], total: 2 });
+      expect((first.structuredContent as { cards: unknown[] }).cards).toHaveLength(1);
+
+      const tooMany = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.id, limit: 201 } });
+      expect(tooMany.isError).toBe(true);
+    });
+
+    it("should refuse to list another user's deck", async () => {
+      const other = await pool.query<{ id: string }>(
+        `INSERT INTO users (email) VALUES ('other-list-${Date.now()}@example.com') RETURNING id`,
+      );
+      const deck = await pool.query<{ id: string }>(
+        `INSERT INTO decks (user_id, name, new_cards_per_day, review_cards_per_day)
+         VALUES ($1, 'Not yours', 20, 200) RETURNING id`,
+        [other.rows[0].id],
+      );
+      const result = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.rows[0].id } });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
     });
 
     it("should not let a Better Auth user sign in to the api's own routes", async () => {

@@ -26,6 +26,7 @@
     "@nestjs/platform-express": "11.1.10",
     "@rekog/mcp-nest": "2.3.0",
     "@repo/db": "workspace:*",
+    "@repo/mcp-ui": "workspace:*",
     "bcrypt": "6.0.0",
     "better-auth": "1.7.30",
     "drizzle-orm": "0.45.2",

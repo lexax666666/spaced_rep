@@ -10,6 +10,7 @@ import {
   createBetterAuth,
   resolveBetterAuthSecret,
 } from './better-auth';
+import { CardsViewResource } from './cards-view.resource';
 import { DeckToolsController } from './deck-tools.controller';
 import { allowsBetterAuthSignUp, resolvePublicUrl } from './public-url';
 import { SignInPagesController } from './sign-in-pages.controller';
@@ -43,7 +44,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
         }),
     },
   ],
-  controllers: [DeckToolsController, SignInPagesController],
+  controllers: [DeckToolsController, CardsViewResource, SignInPagesController],
   exports: [BETTER_AUTH, PUBLIC_URL],
 })
 export class McpModule {}
