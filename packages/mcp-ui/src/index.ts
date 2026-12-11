@@ -15,3 +15,9 @@ export const CARDS_VIEW_HTML: string = readFileSync(
   join(__dirname, 'views', 'cards', 'index.html'),
   'utf8',
 );
+
+/** The inner frame trial's page. Throwaway: not for merging. */
+export const SPIKE_VIEW_HTML: string = readFileSync(
+  join(__dirname, 'views', 'spike', 'index.html'),
+  'utf8',
+);

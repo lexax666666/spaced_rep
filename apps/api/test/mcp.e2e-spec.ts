@@ -328,7 +328,7 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the eleven tools with titles and hints', async () => {
+    it('should list the eleven tools and the trial tool, with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
@@ -341,6 +341,7 @@ describe('MCP (e2e)', () => {
         'list_cards',
         'list_decks',
         'list_step_types',
+        'try_inner_frame',
         'update_card',
       ]);
       for (const tool of tools) {
@@ -966,6 +967,16 @@ describe('MCP (e2e)', () => {
           expect(toolErrorText(result)).toBe('Step type not found');
         }
       });
+    });
+
+    it('should serve the inner frame trial: a tool that points at its page', async () => {
+      const result = await client.callTool({ name: 'try_inner_frame', arguments: {} });
+      expect(result.structuredContent).toEqual({ apiOrigin: baseUrl });
+
+      const { contents } = await client.readResource({ uri: 'ui://spaced-rep/spike' });
+      const [page] = contents as { text: string }[];
+      expect(page.text).toContain('Inner frame trial');
+      expect(page.text).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
     });
 
     it("should not let a Better Auth user sign in to the api's own routes", async () => {
