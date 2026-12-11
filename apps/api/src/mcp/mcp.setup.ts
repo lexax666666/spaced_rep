@@ -1,4 +1,5 @@
 import { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { McpStrategy, StreamableHttpTransport } from '@rekog/mcp-nest';
 import { toNodeHandler } from 'better-auth/node';
 import {
@@ -21,9 +22,11 @@ const MCP_SERVER_VERSION = '0.1.0';
 /** How many requests one signed-in user may send to /mcp in a minute. */
 export const MCP_CALLS_PER_MINUTE = 120;
 const ONE_MINUTE_MS = 60_000;
-// A step type's code travels inside a tool call: three columns of up to
-// 100,000 characters each. Express's default of 100 kB would cut that off.
-const MCP_BODY_LIMIT = '1mb';
+// A step type's code travels inside a tool call, or in the body of the
+// step type routes: three columns of up to 100,000 characters each.
+// Express's default of 100 kB would cut that off.
+const STEP_CODE_BODY_LIMIT = '1mb';
+const STEP_TYPES_PATH = '/step-types';
 
 /**
  * Limits each signed-in user's requests to /mcp. Counted in this process's
@@ -47,6 +50,29 @@ function createMcpRateLimit() {
     // X-Forwarded-For header does not matter here.
     validate: { xForwardedForHeader: false },
   });
+}
+
+/**
+ * The step type routes carry code too, so their bodies may be larger. On a
+ * REST route the token is checked by a Nest guard, which runs after the body
+ * is read, so the larger limit is given only to a POST whose token is valid:
+ * anyone else falls through to the default parser and its small limit, and
+ * to the guard's 401.
+ */
+function createStepCodeBodyParser(jwtService: JwtService) {
+  const largeJson = json({ limit: STEP_CODE_BODY_LIMIT });
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const [scheme, token] = (req.headers.authorization ?? '').split(' ');
+    if (req.method !== 'POST' || scheme !== 'Bearer' || !token) {
+      next();
+      return;
+    }
+    jwtService.verifyAsync(token).then(
+      () => largeJson(req, res, next),
+      () => next(),
+    );
+  };
 }
 
 // JSON-RPC's "invalid request".
@@ -79,8 +105,8 @@ function refuseBatches(req: Request, res: Response, next: NextFunction): void {
  *    parser with a larger limit, then the refusal of batches. A request
  *    without a valid token is refused before its body is read.
  * 3. The JSON body parser for every other route (the app is created with
- *    `bodyParser: false` so step 1 sees raw bodies). It skips /mcp, whose
- *    body is already parsed.
+ *    `bodyParser: false` so step 1 sees raw bodies), with a larger limit on
+ *    /step-types. It skips /mcp, whose body is already parsed.
  * 4. mcp-nest's MCP transport on /mcp.
  *
  * Called by main.ts and by the e2e tests, before `listen()` or `init()`.
@@ -97,9 +123,13 @@ export async function setUpMcp(app: INestApplication): Promise<void> {
 
   server.use(MCP_PATH, createMcpAuthMiddleware(auth, publicUrl));
   server.use(MCP_PATH, createMcpRateLimit());
-  server.use(MCP_PATH, json({ limit: MCP_BODY_LIMIT }));
+  server.use(MCP_PATH, json({ limit: STEP_CODE_BODY_LIMIT }));
   server.use(MCP_PATH, refuseBatches);
 
+  server.use(
+    STEP_TYPES_PATH,
+    createStepCodeBodyParser(app.get(JwtService, { strict: false })),
+  );
   server.use(json());
 
   const mcp = new McpStrategy({

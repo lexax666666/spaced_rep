@@ -40,7 +40,10 @@ describe('App (e2e)', () => {
     // Wired as main.ts wires it.
     app = moduleFixture.createNestApplication({ bodyParser: false });
     await setUpMcp(app);
-    await app.init();
+    // Listens once, on 127.0.0.1. Otherwise supertest opens a port per
+    // request on every address, and may be handed one another local program
+    // holds on 127.0.0.1: the request then reaches that program, and is a 404.
+    await app.listen(0, '127.0.0.1');
 
     // Clear all tables in FK-safe order
     await pool.query(`
@@ -705,6 +708,137 @@ describe('App (e2e)', () => {
         .expect(400);
       await request(app.getHttpServer())
         .get(`/step-type-versions/${flashCardVersionId}`)
+        .expect(401);
+    });
+
+    const typing = {
+      name: 'Typing',
+      description: 'Shows a word and asks for it to be typed',
+      html: '<input id="answer">',
+      css: 'input { font-size: 2rem }',
+      js: 'function render({ data, root, step }) {}',
+      fieldSchema: { type: 'object', required: ['word'] },
+      sampleData: { word: 'hola' },
+    };
+
+    const postStepType = (body: object) =>
+      request(app.getHttpServer())
+        .post('/step-types')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send(body);
+
+    const myStepTypeNames = async (): Promise<string[]> => {
+      const res = await request(app.getHttpServer())
+        .get('/step-types')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      return (res.body as { name: string; userId: string | null }[])
+        .filter((stepType) => stepType.userId !== null)
+        .map((stepType) => stepType.name);
+    };
+
+    it('POST /step-types — should answer a dry run with 200 and save nothing', async () => {
+      const res = await postStepType({ ...typing, dryRun: true }).expect(200);
+
+      expect(res.body).toEqual({ dryRun: true, stepType: null });
+      expect(await myStepTypeNames()).toEqual([]);
+    });
+
+    it('POST /step-types — should save a step type with version 1, and refuse its name a second time', async () => {
+      const res = await postStepType(typing).expect(201);
+
+      expect(res.body.dryRun).toBe(false);
+      expect(res.body.stepType).toMatchObject({
+        name: 'Typing',
+        description: typing.description,
+        latestVersion: { version: 1, sampleData: { word: 'hola' } },
+      });
+      expect(res.body.stepType.latestVersion).not.toHaveProperty('js');
+      expect(await myStepTypeNames()).toEqual(['Typing']);
+
+      const again = await postStepType({ ...typing, name: 'typing' }).expect(409);
+      expect(again.body.message).toBe(
+        'You already have a step type named "Typing". Add a new version to it with create_step_type_version, or pick a different name.',
+      );
+    });
+
+    it('POST /step-types — should accept a signed-in body of about 500 kB, and refuse one over 1 MB with 413', async () => {
+      const big = {
+        ...typing,
+        name: 'Big',
+        html: 'h'.repeat(100_000),
+        css: 'c'.repeat(100_000),
+        js: 'j'.repeat(100_000),
+        fieldSchema: { description: 'd'.repeat(90_000) },
+        sampleData: { text: 't'.repeat(90_000) },
+        dryRun: true,
+      };
+      await postStepType(big).expect(200);
+
+      await postStepType({
+        ...big,
+        sampleData: { text: 't'.repeat(900_000) },
+      }).expect(413);
+    });
+
+    it('POST /step-types — should return 400 without code, and 401 without token', async () => {
+      const res = await postStepType({ ...typing, name: 'No code', js: '' }).expect(400);
+      expect(res.body.message).toBe('js: must not be empty');
+
+      await request(app.getHttpServer()).post('/step-types').send(typing).expect(401);
+    });
+
+    it('POST /step-types — should keep the small body limit for a request that is not signed in', async () => {
+      const big = { ...typing, sampleData: { text: 't'.repeat(300_000) } };
+
+      await request(app.getHttpServer()).post('/step-types').send(big).expect(413);
+      await request(app.getHttpServer())
+        .post('/step-types')
+        .set('Authorization', 'Bearer not-a-token')
+        .send(big)
+        .expect(413);
+    });
+
+    it('POST /step-types/:id/versions — should save version 2, then refuse a change based on version 1', async () => {
+      const created = await postStepType({ ...typing, name: 'Versioned' }).expect(201);
+      const stepTypeId = (created.body as { stepType: { id: string } }).stepType.id;
+      const change = {
+        expectedVersion: 1,
+        js: 'function render({ data, root, step }) { /* bigger */ }',
+        fieldSchema: typing.fieldSchema,
+        sampleData: typing.sampleData,
+      };
+      const postVersion = (id: string) =>
+        request(app.getHttpServer())
+          .post(`/step-types/${id}/versions`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .send(change);
+
+      const second = await postVersion(stepTypeId).expect(201);
+      expect(second.body).toMatchObject({ version: 2 });
+      expect(second.body).not.toHaveProperty('js');
+
+      const stale = await postVersion(stepTypeId).expect(409);
+      expect(stale.body.message).toBe(
+        'Version 2 is the newest, not version 1. Read version 2 and base the change on it',
+      );
+    });
+
+    it('POST /step-types/:id/versions — should return 404 for a built-in type, 400 for a bad id, 401 without token', async () => {
+      const { rows } = await pool.query<{ step_type_id: string }>(
+        `SELECT step_type_id FROM step_type_versions WHERE id = $1`,
+        [flashCardVersionId],
+      );
+      const change = { expectedVersion: 1, js: 'x', fieldSchema: {}, sampleData: {} };
+      const post = (path: string) =>
+        request(app.getHttpServer()).post(path).set('Authorization', `Bearer ${accessToken}`).send(change);
+
+      const builtIn = await post(`/step-types/${rows[0].step_type_id}/versions`).expect(404);
+      expect(builtIn.body.message).toBe('Step type not found');
+      await post('/step-types/not-a-uuid/versions').expect(400);
+      await request(app.getHttpServer())
+        .post(`/step-types/${rows[0].step_type_id}/versions`)
+        .send(change)
         .expect(401);
     });
   });

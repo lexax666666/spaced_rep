@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { stepTypes, stepTypeVersions, users } from '@repo/db';
 import { StepTypesDao } from './step-types.dao';
 import { DRIZZLE_DB } from '../db/database.module';
+import { isUniqueViolation } from '../common/db-errors';
 import {
   clearAllTables,
   getTestDatabase,
@@ -226,6 +227,93 @@ describe('StepTypesDao', () => {
 
     it('should return null for an unknown id', async () => {
       expect(await dao.getStepTypeWithVersions(userId, MISSING_ID)).toBeNull();
+    });
+  });
+
+  describe('writing a step type', () => {
+    const version = {
+      html: '<p id="word"></p>',
+      css: 'p { font-size: 2rem }',
+      js: 'function render() {}',
+      fieldSchema: { type: 'object' },
+      sampleData: { word: 'hola' },
+      permissions: [] as 'microphone'[],
+    };
+
+    it('should insert a step type and its first version, with the code', async () => {
+      const stepType = await dao.insertStepType({
+        userId,
+        name: 'Typing',
+        description: 'Type the word',
+      });
+      const first = await dao.insertVersion({
+        stepTypeId: stepType.id,
+        version: 1,
+        ...version,
+      });
+
+      expect(stepType).toMatchObject({ userId, name: 'Typing', description: 'Type the word' });
+      expect(await dao.getUsableVersion(userId, first.id)).toMatchObject({
+        stepTypeId: stepType.id,
+        version: 1,
+        ...version,
+      });
+    });
+
+    it('should use a name once per owner, whatever its capitals', async () => {
+      await dao.insertStepType({ userId, name: 'Typing', description: '' });
+
+      const again = await dao
+        .insertStepType({ userId, name: 'TYPING', description: '' })
+        .catch((error: unknown) => error);
+
+      expect(isUniqueViolation(again)).toBe(true);
+    });
+
+    it("should let two users, and a user and a built-in type, share a name", async () => {
+      await dao.insertStepType({ userId, name: 'Typing', description: '' });
+
+      await dao.insertStepType({ userId: otherUserId, name: 'Typing', description: '' });
+      await dao.insertStepType({ userId, name: 'FLASH_CARD_GENERAL', description: '' });
+
+      expect(
+        (await dao.findOwnedByName(userId, 'flash_card_general'))?.userId,
+      ).toBe(userId);
+    });
+
+    it("should find the user's own step type by name, not a built-in or another user's", async () => {
+      expect(await dao.findOwnedByName(userId, 'CHESS MOVE')).toMatchObject({
+        name: 'Chess move',
+        userId,
+      });
+      expect(await dao.findOwnedByName(userId, 'FLASH_CARD_GENERAL')).toBeNull();
+      expect(await dao.findOwnedByName(userId, 'Theirs')).toBeNull();
+    });
+
+    it("should lock only the user's own step type, and number its versions", async () => {
+      const [own] = await db
+        .select()
+        .from(stepTypeVersions)
+        .where(eq(stepTypeVersions.id, ownVersionId));
+      const [builtIn] = await db
+        .select()
+        .from(stepTypeVersions)
+        .where(eq(stepTypeVersions.id, builtInVersionId));
+
+      await db.transaction(async (tx) => {
+        expect(
+          (await dao.getOwnedStepTypeForUpdate(userId, own.stepTypeId, tx))?.name,
+        ).toBe('Chess move');
+        expect(
+          await dao.getOwnedStepTypeForUpdate(userId, builtIn.stepTypeId, tx),
+        ).toBeNull();
+        expect(
+          await dao.getOwnedStepTypeForUpdate(otherUserId, own.stepTypeId, tx),
+        ).toBeNull();
+        expect(await dao.getLatestVersionNumber(own.stepTypeId, tx)).toBe(1);
+        await dao.insertVersion({ stepTypeId: own.stepTypeId, version: 2, ...version }, tx);
+        expect(await dao.getLatestVersionNumber(own.stepTypeId, tx)).toBe(2);
+      });
     });
   });
 });
