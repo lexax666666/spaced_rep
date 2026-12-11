@@ -5,11 +5,14 @@ import {
   InferSelectModel,
   and,
   asc,
+  count,
   desc,
   eq,
   inArray,
   isNull,
+  max,
   or,
+  sql,
 } from 'drizzle-orm';
 import { stepTypes, stepTypeVersions } from '@repo/db';
 
@@ -29,6 +32,23 @@ export type StepTypeVersionSummary = Pick<
 
 export interface StepTypeWithLatestVersion extends StepType {
   latestVersion: StepTypeVersionSummary;
+}
+
+export interface InsertStepTypeInput {
+  userId: string;
+  name: string;
+  description: string;
+}
+
+export interface InsertStepTypeVersionInput {
+  stepTypeId: string;
+  version: number;
+  html: string;
+  css: string;
+  js: string;
+  fieldSchema: Record<string, unknown>;
+  sampleData: Record<string, unknown>;
+  permissions: StepTypeVersion['permissions'];
 }
 
 export interface StepTypeWithVersions extends StepType {
@@ -130,6 +150,95 @@ export class StepTypesDao {
       .orderBy(desc(stepTypeVersions.version));
 
     return { ...type, versions };
+  }
+
+  /**
+   * One of the user's own step types by name, whatever its capitals. A
+   * built-in type of that name is not theirs and is not returned.
+   */
+  async findOwnedByName(userId: string, name: string): Promise<StepType | null> {
+    const [row] = await this.db
+      .select()
+      .from(stepTypes)
+      .where(
+        and(
+          eq(stepTypes.userId, userId),
+          sql`lower(${stepTypes.name}) = lower(${name})`,
+        ),
+      )
+      .limit(1);
+
+    return row ?? null;
+  }
+
+  /** How many step types a user owns. */
+  async countOwnedStepTypes(userId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ total: count() })
+      .from(stepTypes)
+      .where(eq(stepTypes.userId, userId));
+
+    return row.total;
+  }
+
+  /**
+   * Fails with a unique violation when this user already has a step type of
+   * that name, whatever its capitals.
+   */
+  async insertStepType(
+    input: InsertStepTypeInput,
+    tx?: NodePgDatabase,
+  ): Promise<StepType> {
+    const db = tx ?? this.db;
+    const [row] = await db.insert(stepTypes).values(input).returning();
+    return row;
+  }
+
+  /** Returns the new version without its code. */
+  async insertVersion(
+    input: InsertStepTypeVersionInput,
+    tx?: NodePgDatabase,
+  ): Promise<StepTypeVersionSummary> {
+    const db = tx ?? this.db;
+    const [row] = await db
+      .insert(stepTypeVersions)
+      .values(input)
+      .returning(versionSummary);
+    return row;
+  }
+
+  /**
+   * Reads one of the user's own step types and locks its row until the
+   * transaction ends, so two new versions are numbered one after the other.
+   * A built-in type and another user's both read as missing.
+   */
+  async getOwnedStepTypeForUpdate(
+    userId: string,
+    stepTypeId: string,
+    tx: NodePgDatabase,
+  ): Promise<StepType | null> {
+    const [row] = await tx
+      .select()
+      .from(stepTypes)
+      .where(and(eq(stepTypes.id, stepTypeId), eq(stepTypes.userId, userId)))
+      .limit(1)
+      .for('update');
+
+    return row ?? null;
+  }
+
+  /** The highest version number a step type has, or 0 when it has none. */
+  async getLatestVersionNumber(
+    stepTypeId: string,
+    tx?: NodePgDatabase,
+  ): Promise<number> {
+    const db = tx ?? this.db;
+    const [row] = await db
+      .select({ latest: max(stepTypeVersions.version) })
+      .from(stepTypeVersions)
+      .where(eq(stepTypeVersions.stepTypeId, stepTypeId));
+
+    return row.latest ?? 0;
   }
 
   /** Of the given version ids, the ones this user may build a step from. */

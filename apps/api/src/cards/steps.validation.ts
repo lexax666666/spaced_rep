@@ -27,13 +27,7 @@ const stepSchema = z.object({
       (value) => !isNestedDeeperThan(value, MAX_STEP_DATA_DEPTH),
       `must not nest deeper than ${MAX_STEP_DATA_DEPTH} levels`,
     )
-    // Skipped for data that is too deep: it is refused above, and turning it
-    // into text to look for NUL would overflow the stack.
-    .refine(
-      (value) =>
-        isNestedDeeperThan(value, MAX_STEP_DATA_DEPTH) || !containsNul(value),
-      'must not contain NUL characters',
-    ),
+    .refine((value) => !containsNul(value), 'must not contain NUL characters'),
 });
 
 export const stepsSchema = z

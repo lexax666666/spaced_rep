@@ -14,10 +14,24 @@ export const isPlainObject = (
 
 // Postgres rejects the NUL character in both text and jsonb.
 const NUL = '\u0000';
-export const containsNul = (value: unknown): boolean =>
-  typeof value === 'string'
-    ? value.includes(NUL)
-    : (JSON.stringify(value) ?? '').includes('\\u0000');
+// Looks at every string and every key of a JSON value. It walks with its own
+// stack, so deep data cannot overflow it, and it finds the character itself,
+// not text that merely spells its escape.
+export const containsNul = (value: unknown): boolean => {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (typeof item === 'string') {
+      if (item.includes(NUL)) return true;
+    } else if (typeof item === 'object' && item !== null) {
+      for (const [key, child] of Object.entries(item)) {
+        if (key.includes(NUL)) return true;
+        pending.push(child);
+      }
+    }
+  }
+  return false;
+};
 
 /**
  * True when a JSON value nests objects and arrays more than `max` levels
