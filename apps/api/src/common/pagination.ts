@@ -4,8 +4,9 @@ export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 200;
 
 /**
- * The two inputs of a paged list. Ids are UUID v7, which sort by creation
- * time, so the cursor is simply the last id of the page before.
+ * The two inputs of a paged list. The cursor is the id of the last row of
+ * the page before; the data layer continues after the place that row holds
+ * in the list's order.
  */
 export const pageParams = {
   cursor: z

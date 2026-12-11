@@ -31,6 +31,21 @@ export interface StepTypeWithLatestVersion extends StepType {
   latestVersion: StepTypeVersionSummary;
 }
 
+export interface StepTypeWithVersions extends StepType {
+  /** Every version, newest first, without its code. */
+  versions: StepTypeVersionSummary[];
+}
+
+// The columns of a version that are not its code.
+const versionSummary = {
+  id: stepTypeVersions.id,
+  version: stepTypeVersions.version,
+  permissions: stepTypeVersions.permissions,
+  fieldSchema: stepTypeVersions.fieldSchema,
+  sampleData: stepTypeVersions.sampleData,
+  createdAt: stepTypeVersions.createdAt,
+};
+
 // A user can use the built-in step types (no owner) and their own.
 const usableBy = (userId: string) =>
   or(isNull(stepTypes.userId), eq(stepTypes.userId, userId));
@@ -56,13 +71,8 @@ export class StepTypesDao {
     // One row per step type: its highest version.
     const latestVersions = await this.db
       .selectDistinctOn([stepTypeVersions.stepTypeId], {
-        id: stepTypeVersions.id,
+        ...versionSummary,
         stepTypeId: stepTypeVersions.stepTypeId,
-        version: stepTypeVersions.version,
-        permissions: stepTypeVersions.permissions,
-        fieldSchema: stepTypeVersions.fieldSchema,
-        sampleData: stepTypeVersions.sampleData,
-        createdAt: stepTypeVersions.createdAt,
       })
       .from(stepTypeVersions)
       .where(
@@ -81,6 +91,45 @@ export class StepTypesDao {
       const latestVersion = latestByTypeId.get(type.id);
       return latestVersion ? [{ ...type, latestVersion }] : [];
     });
+  }
+
+  /**
+   * One version with its code, if this user may use its step type: a built-in
+   * type or their own. Anyone else's reads as missing.
+   */
+  async getUsableVersion(
+    userId: string,
+    versionId: string,
+  ): Promise<StepTypeVersion | null> {
+    const [row] = await this.db
+      .select({ version: stepTypeVersions })
+      .from(stepTypeVersions)
+      .innerJoin(stepTypes, eq(stepTypes.id, stepTypeVersions.stepTypeId))
+      .where(and(eq(stepTypeVersions.id, versionId), usableBy(userId)))
+      .limit(1);
+
+    return row?.version ?? null;
+  }
+
+  /** One step type this user may use, with a summary of each of its versions. */
+  async getStepTypeWithVersions(
+    userId: string,
+    stepTypeId: string,
+  ): Promise<StepTypeWithVersions | null> {
+    const [type] = await this.db
+      .select()
+      .from(stepTypes)
+      .where(and(eq(stepTypes.id, stepTypeId), usableBy(userId)))
+      .limit(1);
+    if (!type) return null;
+
+    const versions = await this.db
+      .select(versionSummary)
+      .from(stepTypeVersions)
+      .where(eq(stepTypeVersions.stepTypeId, stepTypeId))
+      .orderBy(desc(stepTypeVersions.version));
+
+    return { ...type, versions };
   }
 
   /** Of the given version ids, the ones this user may build a step from. */

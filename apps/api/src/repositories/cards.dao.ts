@@ -2,13 +2,20 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DRIZZLE_DB } from '../db/database.module';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { cards } from '@repo/db';
-import { eq, and, desc, isNull } from 'drizzle-orm';
+import { eq, and, count, desc, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 export interface InsertCardInput {
   userId: string;
   deckId: string;
   // Omitted for a card built by hand rather than from a template.
   templateId?: string | null;
+}
+
+export interface CardsPageRequest {
+  /** The id of the last card of the page before; omitted for the first page. */
+  cursor?: string;
+  limit: number;
 }
 
 export interface CardSchedulingPatch {
@@ -110,6 +117,73 @@ export class CardsDao {
         ),
       )
       .orderBy(desc(cards.createdAt));
+  }
+
+  /**
+   * One page of a deck's cards, newest first, plus one extra row when there
+   * are more (see toPage in common/pagination.ts).
+   *
+   * Cards are ordered by when they were made, then by id, so two cards made
+   * in the same instant still have a fixed order. The cursor is a card's id;
+   * the page continues after the place that card holds in that order, also
+   * when that card has since been deleted. A cursor that is not a card of
+   * this deck and user gives an empty page.
+   */
+  async getCardsPage(
+    deckId: string,
+    userId: string,
+    { cursor, limit }: CardsPageRequest,
+  ) {
+    return this.db
+      .select()
+      .from(cards)
+      .where(
+        and(
+          eq(cards.deckId, deckId),
+          eq(cards.userId, userId),
+          isNull(cards.deletedAt),
+          cursor ? this.afterCard(deckId, userId, cursor) : undefined,
+        ),
+      )
+      .orderBy(desc(cards.createdAt), desc(cards.id))
+      .limit(limit + 1);
+  }
+
+  /**
+   * "Comes after this card, newest first": compares the time, then the id.
+   * The card is looked up in the same deck and for the same user, deleted or
+   * not, so another user's card id places nothing.
+   */
+  private afterCard(deckId: string, userId: string, cardId: string) {
+    const cursorCard = alias(cards, 'cursor_card');
+    const place = this.db
+      .select({ createdAt: cursorCard.createdAt, id: cursorCard.id })
+      .from(cursorCard)
+      .where(
+        and(
+          eq(cursorCard.id, cardId),
+          eq(cursorCard.deckId, deckId),
+          eq(cursorCard.userId, userId),
+        ),
+      );
+
+    return sql`(${cards.createdAt}, ${cards.id}) < (${place})`;
+  }
+
+  /** How many live cards a deck has. */
+  async countCards(deckId: string, userId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ total: count() })
+      .from(cards)
+      .where(
+        and(
+          eq(cards.deckId, deckId),
+          eq(cards.userId, userId),
+          isNull(cards.deletedAt),
+        ),
+      );
+
+    return row.total;
   }
 
   /**

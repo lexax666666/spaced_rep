@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { CardTemplatesModule } from '../card-templates/card-templates.module';
 import { CardsModule } from '../cards/cards.module';
 import { DRIZZLE_DB } from '../db/database.module';
 import { DecksModule } from '../decks/decks.module';
@@ -15,6 +16,7 @@ import { allowsBetterAuthSignUp, resolvePublicUrl } from './public-url';
 import { SignInPagesController } from './sign-in-pages.controller';
 import { CardToolsController } from './tools/card-tools.controller';
 import { DeckToolsController } from './tools/deck-tools.controller';
+import { StepTypeToolsController } from './tools/step-type-tools.controller';
 
 export const PUBLIC_URL = 'PUBLIC_URL';
 
@@ -25,7 +27,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
  * transport) are mounted by setUpMcp in mcp.setup.ts.
  */
 @Module({
-  imports: [DecksModule, CardsModule, StepTypesModule],
+  imports: [DecksModule, CardsModule, CardTemplatesModule, StepTypesModule],
   providers: [
     {
       provide: PUBLIC_URL,
@@ -49,6 +51,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
   controllers: [
     DeckToolsController,
     CardToolsController,
+    StepTypeToolsController,
     CardsViewResource,
     SignInPagesController,
   ],

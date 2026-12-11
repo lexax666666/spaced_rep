@@ -100,7 +100,7 @@ h1 {
   font-variant-numeric: tabular-nums;
 }
 
-.refresh {
+.refresh, .more {
   flex: none;
   padding: 6px 12px;
   border: 1px solid var(--line);
@@ -111,7 +111,17 @@ h1 {
   font-size: var(--font-text-sm-size, 13px);
   cursor: pointer;
 }
-.refresh:hover { background: var(--hover); }
+.refresh:hover, .more:hover { background: var(--hover); }
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.notice { margin: 0; color: var(--muted); font-size: var(--font-text-sm-size, 13px); }
 
 .cards {
   display: grid;
@@ -137,7 +147,7 @@ h1 {
   perspective: 900px;
   border-radius: var(--radius);
 }
-.card:focus-visible, .refresh:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.card:focus-visible, .refresh:focus-visible, .more:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Both faces share one grid cell, so the card is as tall as its longer side. */
 .card-inner {

@@ -2,6 +2,10 @@ import type { CardsViewCard, CardsViewData, CardsViewStep } from '../../src/cont
 
 export interface RenderOptions {
   onRefresh?: () => void;
+  /** Called by the Show more button, which appears only when there is a next page. */
+  onShowMore?: () => void;
+  /** One line under the cards, such as why more could not be loaded. */
+  notice?: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -43,16 +47,31 @@ export function toCardsViewData(value: unknown): CardsViewData | null {
   }
   const { id, name } = value.deck;
   const { total } = value;
+  // A result without a cursor is a last page.
+  const nextCursor = value.nextCursor ?? null;
   if (
     typeof id !== 'string' ||
     !UUID.test(id) ||
     typeof name !== 'string' ||
     typeof total !== 'number' ||
+    !(nextCursor === null || (typeof nextCursor === 'string' && UUID.test(nextCursor))) ||
     !value.cards.every(isCard)
   ) {
     return null;
   }
-  return { deck: { id, name }, cards: value.cards, total };
+  return { deck: { id, name }, cards: value.cards, nextCursor, total };
+}
+
+/**
+ * The cards on screen with the next page added after them. The cursor and
+ * the total come from the newer page. Returns a new object.
+ */
+export function addPage(shown: CardsViewData, next: CardsViewData): CardsViewData {
+  const shownIds = new Set(shown.cards.map((card) => card.id));
+  return {
+    ...next,
+    cards: [...shown.cards, ...next.cards.filter((card) => !shownIds.has(card.id))],
+  };
 }
 
 /** The text an error result carries (what the model was told), or a general message. */
@@ -136,13 +155,33 @@ function header(data: CardsViewData, options: RenderOptions): HTMLElement {
   return head;
 }
 
+function footer(data: CardsViewData, options: RenderOptions): HTMLElement[] {
+  const parts: HTMLElement[] = [];
+  if (options.notice) {
+    const notice = el('p', 'notice', options.notice);
+    notice.setAttribute('role', 'status');
+    parts.push(notice);
+  }
+  if (data.nextCursor && options.onShowMore) {
+    const more = el('button', 'more', 'Show more');
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      // One request at a time: the next draw brings a fresh button.
+      more.disabled = true;
+      options.onShowMore?.();
+    });
+    parts.push(more);
+  }
+  return parts.length > 0 ? [el('footer', 'foot', ...parts)] : [];
+}
+
 /** Draws a deck's cards into root, replacing whatever was there. */
 export function renderCards(root: HTMLElement, data: CardsViewData, options: RenderOptions = {}): void {
   const body =
     data.cards.length > 0
       ? el('ul', 'cards', ...data.cards.map(cardTile))
       : el('p', 'empty', 'No cards in this deck yet.');
-  root.replaceChildren(header(data, options), body);
+  root.replaceChildren(header(data, options), body, ...footer(data, options));
 }
 
 /** Replaces the view with one line of text: loading, or something went wrong. */
