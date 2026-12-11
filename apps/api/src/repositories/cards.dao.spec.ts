@@ -442,4 +442,127 @@ describe('CardsDao', () => {
       }
     });
   });
+
+  describe('getCardsPage and countCards', () => {
+    // Five cards, one minute apart; the last two share a time, so only their
+    // ids tell them apart.
+    const minutesAfterNoon = [0, 1, 2, 3, 3];
+    let newestFirst: string[];
+
+    beforeEach(async () => {
+      const inserted = await db
+        .insert(cards)
+        .values(
+          minutesAfterNoon.map((minute) => ({
+            userId: testUserId,
+            deckId: testDeckId,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 12, minute)),
+          })),
+        )
+        .returning();
+      newestFirst = [...inserted]
+        .sort(
+          (a, b) =>
+            b.createdAt.getTime() - a.createdAt.getTime() ||
+            (a.id < b.id ? 1 : -1),
+        )
+        .map((card) => card.id);
+    });
+
+    const idsOf = (rows: { id: string }[]) => rows.map((row) => row.id);
+
+    it('should return the newest cards first, and one more than the limit', async () => {
+      const rows = await dao.getCardsPage(testDeckId, testUserId, { limit: 2 });
+
+      expect(idsOf(rows)).toEqual(newestFirst.slice(0, 3));
+    });
+
+    it('should continue after the cursor, also between two cards made at the same time', async () => {
+      const rows = await dao.getCardsPage(testDeckId, testUserId, {
+        cursor: newestFirst[0],
+        limit: 2,
+      });
+
+      expect(idsOf(rows)).toEqual(newestFirst.slice(1, 4));
+    });
+
+    it('should return what is left on the last page', async () => {
+      const rows = await dao.getCardsPage(testDeckId, testUserId, {
+        cursor: newestFirst[3],
+        limit: 2,
+      });
+
+      expect(idsOf(rows)).toEqual([newestFirst[4]]);
+    });
+
+    it('should skip deleted cards, other decks and other users', async () => {
+      await dao.softDeleteCard(testDeckId, newestFirst[0]);
+      const [otherDeck] = await db
+        .insert(decks)
+        .values({
+          userId: testUserId,
+          name: 'Other',
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
+        })
+        .returning();
+      await dao.insertCard({ userId: testUserId, deckId: otherDeck.id });
+      const [otherUser] = await db
+        .insert(users)
+        .values({ email: 'other@example.com' })
+        .returning();
+
+      const rows = await dao.getCardsPage(testDeckId, testUserId, { limit: 10 });
+
+      expect(idsOf(rows)).toEqual(newestFirst.slice(1));
+      expect(await dao.countCards(testDeckId, testUserId)).toBe(4);
+      expect(
+        await dao.getCardsPage(testDeckId, otherUser.id, { limit: 10 }),
+      ).toEqual([]);
+      expect(await dao.countCards(testDeckId, otherUser.id)).toBe(0);
+    });
+
+    it('should continue after a cursor card that has since been deleted', async () => {
+      await dao.softDeleteCard(testDeckId, newestFirst[1]);
+
+      const rows = await dao.getCardsPage(testDeckId, testUserId, {
+        cursor: newestFirst[1],
+        limit: 2,
+      });
+
+      expect(idsOf(rows)).toEqual(newestFirst.slice(2, 5));
+    });
+
+    it('should return nothing for a cursor that is not a card of this deck and user', async () => {
+      const [otherUser] = await db
+        .insert(users)
+        .values({ email: 'cursor-owner@example.com' })
+        .returning();
+      const [othersDeck] = await db
+        .insert(decks)
+        .values({
+          userId: otherUser.id,
+          name: 'Theirs',
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
+        })
+        .returning();
+      // Newer than every card of the deck, so a page after it would hold them all.
+      const [othersCard] = await db
+        .insert(cards)
+        .values({ userId: otherUser.id, deckId: othersDeck.id })
+        .returning();
+
+      for (const cursor of [
+        '00000000-0000-7000-8000-000000000000',
+        othersCard.id,
+      ]) {
+        const rows = await dao.getCardsPage(testDeckId, testUserId, {
+          cursor,
+          limit: 2,
+        });
+        expect(rows).toEqual([]);
+      }
+    });
+  });
 });

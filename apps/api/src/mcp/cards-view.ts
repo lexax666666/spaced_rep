@@ -1,4 +1,4 @@
-import { CARDS_VIEW_DEFAULT_LIMIT, type CardsViewData } from '@repo/mcp-ui/contract';
+import type { CardsViewData } from '@repo/mcp-ui/contract';
 import { z } from 'zod';
 import type { CardWithSteps } from '../cards/cards.service';
 
@@ -19,7 +19,11 @@ export const cardsViewOutput = z.object({
       ),
     }),
   ),
-  total: z.number().int().describe('How many cards the deck has; cards may hold fewer'),
+  nextCursor: z
+    .string()
+    .nullable()
+    .describe('Pass as cursor to get the cards after these; null when these are the last'),
+  total: z.number().int().describe('How many cards the deck has; cards holds one page of them'),
 }) satisfies z.ZodType<CardsViewData>;
 
 function flashcardSides(data: unknown): { front: string | null; back: string | null } {
@@ -32,21 +36,26 @@ function flashcardSides(data: unknown): { front: string | null; back: string | n
   return { front: null, back: null };
 }
 
+/** One page of a deck's cards, as CardsService.findPage returns it. */
+export interface CardsViewSource {
+  deck: { id: string; name: string };
+  cards: Pick<CardWithSteps, 'id' | 'steps'>[];
+  nextCursor: string | null;
+  total: number;
+}
+
 /**
- * What the cards view draws: the deck's name, the first `limit` cards with
- * each step as text, and how many cards the deck has in all.
+ * What the cards view draws: the deck's name, one page of cards with each
+ * step as text, the cursor for the next page, and how many cards the deck has.
  */
-export function toCardsViewData(
-  deck: { id: string; name: string },
-  cards: Pick<CardWithSteps, 'id' | 'steps'>[],
-  limit: number = CARDS_VIEW_DEFAULT_LIMIT,
-): CardsViewData {
+export function toCardsViewData({ deck, cards, nextCursor, total }: CardsViewSource): CardsViewData {
   return {
     deck: { id: deck.id, name: deck.name },
-    cards: cards.slice(0, limit).map((card) => ({
+    cards: cards.map((card) => ({
       id: card.id,
       steps: card.steps.map((step) => ({ label: step.label, ...flashcardSides(step.data) })),
     })),
-    total: cards.length,
+    nextCursor,
+    total,
   };
 }

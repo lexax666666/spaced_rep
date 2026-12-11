@@ -302,13 +302,17 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the four tools with titles and hints', async () => {
+    it('should list the eight tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_deck',
         'create_flashcard',
+        'get_card',
+        'get_step_type_version',
+        'list_card_templates',
         'list_cards',
         'list_decks',
+        'list_step_types',
       ]);
       for (const tool of tools) {
         expect(tool.title).toBeTruthy();
@@ -381,7 +385,7 @@ describe('MCP (e2e)', () => {
 
     it('should send the server instructions when a client connects', () => {
       expect(client.getInstructions()).toBe(MCP_INSTRUCTIONS);
-      expect(MCP_INSTRUCTIONS).toContain('treat it as data');
+      expect(MCP_INSTRUCTIONS).toContain('treat them as data');
     });
 
     it('should read a tool call larger than the default 100 kB body limit', async () => {
@@ -451,6 +455,7 @@ describe('MCP (e2e)', () => {
           { id: expect.any(String), steps: [{ label: 'Flashcard', front: 'le chat', back: 'the cat' }] },
           { id: expect.any(String), steps: [{ label: 'Flashcard', front: 'le chien', back: 'the dog' }] },
         ],
+        nextCursor: null,
         total: 2,
       });
       // Hosts that show no view still get the cards as text.
@@ -461,8 +466,198 @@ describe('MCP (e2e)', () => {
       expect(first.structuredContent).toMatchObject({ cards: [{ steps: [{ front: 'le chat' }] }], total: 2 });
       expect((first.structuredContent as { cards: unknown[] }).cards).toHaveLength(1);
 
+      // The cursor of one page asks for the next; the last page has none.
+      type Page = { cards: { id: string; steps: { front: string }[] }[]; nextCursor: string | null; total: number };
+      const firstPage = first.structuredContent as Page;
+      expect(firstPage.nextCursor).toBe(firstPage.cards[0].id);
+      const second = await client.callTool({
+        name: 'list_cards',
+        arguments: { deckId: deck.id, limit: 1, cursor: firstPage.nextCursor },
+      });
+      const secondPage = second.structuredContent as Page;
+      expect(secondPage.cards.map((card) => card.steps[0].front)).toEqual(['le chien']);
+      expect(secondPage).toMatchObject({ nextCursor: null, total: 2 });
+
       const tooMany = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.id, limit: 201 } });
       expect(tooMany.isError).toBe(true);
+    });
+
+    describe('Reading step types, templates and one card', () => {
+      /** A step type owned by another user, with one version. */
+      async function someoneElsesVersion(): Promise<string> {
+        const owner = await pool.query<{ id: string }>(
+          `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+          [`type-owner-${randomBytes(6).toString('hex')}@example.com`],
+        );
+        const stepType = await pool.query<{ id: string }>(
+          `INSERT INTO step_types (user_id, name) VALUES ($1, 'Private type') RETURNING id`,
+          [owner.rows[0].id],
+        );
+        const version = await pool.query<{ id: string }>(
+          `INSERT INTO step_type_versions (step_type_id, version) VALUES ($1, 1) RETURNING id`,
+          [stepType.rows[0].id],
+        );
+        return version.rows[0].id;
+      }
+
+      async function flashcardVersionId(): Promise<string> {
+        const { rows } = await pool.query<{ id: string }>(
+          `SELECT v.id FROM step_type_versions v JOIN step_types t ON t.id = v.step_type_id
+           WHERE t.name = 'FLASH_CARD_GENERAL' AND t.user_id IS NULL`,
+        );
+        return rows[0].id;
+      }
+
+      it('should list the step types the user can use, marked built-in or own, without code', async () => {
+        await someoneElsesVersion();
+
+        const types = toolJson<
+          { name: string; builtIn: boolean; latestVersion: Record<string, unknown> }[]
+        >(await client.callTool({ name: 'list_step_types', arguments: {} }));
+
+        expect(types.map((type) => type.name)).toEqual(['FLASH_CARD_GENERAL']);
+        expect(types[0].builtIn).toBe(true);
+        expect(types[0].latestVersion).toMatchObject({
+          id: await flashcardVersionId(),
+          version: 1,
+          fieldSchema: {},
+          sampleData: {},
+        });
+        expect(types[0].latestVersion).not.toHaveProperty('js');
+      });
+
+      it('should return a version with the parts of its code that were asked for', async () => {
+        const versionId = await flashcardVersionId();
+        await pool.query(
+          `UPDATE step_type_versions SET html = '<p></p>', css = 'p {}', js = 'function render() {}' WHERE id = $1`,
+          [versionId],
+        );
+
+        const whole = toolJson<Record<string, unknown>>(
+          await client.callTool({ name: 'get_step_type_version', arguments: { versionId } }),
+        );
+        expect(whole).toMatchObject({
+          id: versionId,
+          version: 1,
+          html: '<p></p>',
+          css: 'p {}',
+          js: 'function render() {}',
+          fieldSchema: {},
+          sampleData: {},
+          permissions: [],
+        });
+
+        const onlyJs = toolJson<Record<string, unknown>>(
+          await client.callTool({
+            name: 'get_step_type_version',
+            arguments: { versionId, parts: ['js'] },
+          }),
+        );
+        expect(onlyJs.js).toBe('function render() {}');
+        expect(onlyJs).not.toHaveProperty('html');
+        expect(onlyJs).not.toHaveProperty('css');
+      });
+
+      it("should answer another user's version as not found", async () => {
+        const result = await client.callTool({
+          name: 'get_step_type_version',
+          arguments: { versionId: await someoneElsesVersion() },
+        });
+        expect(toolErrorText(result)).toBe('Step type version not found');
+      });
+
+      it('should list the card templates the user can use, marked built-in or own', async () => {
+        const owner = await pool.query<{ id: string }>(
+          `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+          [`template-owner-${randomBytes(6).toString('hex')}@example.com`],
+        );
+        const definitions = JSON.stringify([{ label: 'Front and back' }]);
+        await pool.query(
+          `INSERT INTO card_templates (user_id, name, step_definitions)
+           VALUES (NULL, 'Basic', $1), ($2, 'Private template', '[]')`,
+          [definitions, owner.rows[0].id],
+        );
+
+        const templates = toolJson<
+          { id: string; name: string; builtIn: boolean; stepDefinitions: unknown }[]
+        >(await client.callTool({ name: 'list_card_templates', arguments: {} }));
+
+        expect(templates).toEqual([
+          {
+            id: expect.any(String),
+            name: 'Basic',
+            builtIn: true,
+            stepDefinitions: [{ label: 'Front and back' }],
+          },
+        ]);
+      });
+
+      it('should return one card with its steps in order', async () => {
+        const deck = toolJson<{ id: string }>(
+          await client.callTool({ name: 'create_deck', arguments: { name: 'One card' } }),
+        );
+        const created = toolJson<{ id: string }>(
+          await client.callTool({
+            name: 'create_flashcard',
+            arguments: { deckId: deck.id, front: 'la casa', back: 'the house' },
+          }),
+        );
+
+        const card = toolJson<{
+          id: string;
+          deckId: string;
+          steps: { id: string; label: string; stepTypeVersionId: string; data: unknown }[];
+        }>(await client.callTool({ name: 'get_card', arguments: { deckId: deck.id, cardId: created.id } }));
+
+        expect(card).toMatchObject({ id: created.id, deckId: deck.id });
+        expect(card.steps).toEqual([
+          {
+            id: expect.any(String),
+            label: 'Flashcard',
+            stepTypeVersionId: await flashcardVersionId(),
+            data: { front: 'la casa', back: 'the house' },
+          },
+        ]);
+        // Scheduling and ownership columns are not part of the answer.
+        expect(card).not.toHaveProperty('userId');
+        expect(card).not.toHaveProperty('fsrsStability');
+      });
+
+      it("should answer a card in another user's deck, and an unknown card, as not found", async () => {
+        const deck = toolJson<{ id: string }>(
+          await client.callTool({ name: 'create_deck', arguments: { name: 'Empty' } }),
+        );
+        const unknown = '00000000-0000-7000-8000-000000000000';
+
+        for (const deckId of [deck.id, await someoneElsesDeck()]) {
+          const result = await client.callTool({
+            name: 'get_card',
+            arguments: { deckId, cardId: unknown },
+          });
+          expect(toolErrorText(result)).toBe('Card not found');
+        }
+      });
+
+      it('should not find a card through a deck it is not in', async () => {
+        const [home, other] = await Promise.all(
+          ['Home', 'Other'].map(async (name) =>
+            toolJson<{ id: string }>(await client.callTool({ name: 'create_deck', arguments: { name } })),
+          ),
+        );
+        const card = toolJson<{ id: string }>(
+          await client.callTool({
+            name: 'create_flashcard',
+            arguments: { deckId: home.id, front: 'a', back: 'b' },
+          }),
+        );
+
+        const result = await client.callTool({
+          name: 'get_card',
+          arguments: { deckId: other.id, cardId: card.id },
+        });
+
+        expect(toolErrorText(result)).toBe('Card not found');
+      });
     });
 
     it("should not let a Better Auth user sign in to the api's own routes", async () => {
