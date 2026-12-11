@@ -40,6 +40,17 @@ jobs:
         env:
           DATABASE_URL: ${{ steps.neon.outputs.db_url }}
         run: pnpm --filter @repo/db migrate
+      - name: Remove the signing keys copied from staging
+        # The new branch is a copy of staging, and staging's Better Auth signing
+        # keys (the jwks table) are encrypted with staging's own secret. A
+        # preview has a different secret and cannot read them, so it could not
+        # sign a token and MCP sign-in would fail. Without them it makes its own
+        # key at the first sign-in. Only when the branch is new: a later push
+        # keeps the preview's own key, so clients already signed in stay so.
+        if: steps.neon.outputs.created == 'true'
+        env:
+          DATABASE_URL: ${{ steps.neon.outputs.db_url }}
+        run: psql "$DATABASE_URL" --set ON_ERROR_STOP=1 --command 'DELETE FROM jwks'
       - name: Make the secret the two preview apps share
         run: |
           secret="$(openssl rand -hex 32)"
