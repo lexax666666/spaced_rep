@@ -7,6 +7,7 @@ import { AuthModule } from '../auth/auth.module';
 @Module({
   imports: [RepositoriesModule, AuthModule],
   providers: [DecksService],
+  exports: [DecksService],
   controllers: [DecksController],
 })
 export class DecksModule {}

@@ -1,3 +1,4 @@
+import { type Mock } from 'vitest';
 import { ServiceUnavailableException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { HealthController } from './health.controller';
@@ -5,7 +6,7 @@ import { HealthService } from './health.service';
 import { DRIZZLE_DB } from '../db/database.module';
 
 describe('HealthController', () => {
-  const build = async (execute: jest.Mock) => {
+  const build = async (execute: Mock) => {
     const module = await Test.createTestingModule({
       controllers: [HealthController],
       providers: [
@@ -18,7 +19,7 @@ describe('HealthController', () => {
 
   describe('GET /health', () => {
     it('answers without touching the database', async () => {
-      const execute = jest.fn();
+      const execute = vi.fn();
       const controller = await build(execute);
 
       expect(controller.check()).toEqual({ status: 'ok' });
@@ -28,7 +29,7 @@ describe('HealthController', () => {
 
   describe('GET /health/ready', () => {
     it('reports ok when the database answers', async () => {
-      const controller = await build(jest.fn().mockResolvedValue({ rows: [] }));
+      const controller = await build(vi.fn().mockResolvedValue({ rows: [] }));
 
       await expect(controller.ready()).resolves.toMatchObject({
         status: 'ok',
@@ -38,7 +39,7 @@ describe('HealthController', () => {
 
     it('answers 503 when the database cannot be reached', async () => {
       const controller = await build(
-        jest.fn().mockRejectedValue(new Error('down')),
+        vi.fn().mockRejectedValue(new Error('down')),
       );
 
       await expect(controller.ready()).rejects.toBeInstanceOf(

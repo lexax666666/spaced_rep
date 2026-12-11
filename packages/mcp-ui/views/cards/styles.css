@@ -1,0 +1,190 @@
+/*
+ * The host passes its theme as CSS variables (applyHostStyleVariables), so the
+ * view matches Claude's look; each falls back to a value of our own for hosts
+ * that send none. applyDocumentTheme sets data-theme on <html>; with none, the
+ * OS setting decides. The dark values are written out twice on purpose: the
+ * CSS minifier lowers the CSS color function that picks a light or dark value
+ * into a form that follows only the OS and ignores data-theme.
+ */
+:root {
+  color-scheme: light;
+  --own-bg: #ffffff;
+  --own-text: #1f1e1b;
+  --own-muted: #6b6862;
+  --own-line: #e4e1d9;
+  --own-ring: #2f6fd6;
+  --own-hover: #f4f2ec;
+  /* An index card: cream paper, a red rule under the top, faint blue lines. */
+  --paper: #fffdf6;
+  --paper-back: #f6f3ea;
+  --rule-red: #e07a7a;
+  --rule-blue: rgb(122 160 214 / 0.28);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --own-bg: #262624;
+    --own-text: #f2f0ea;
+    --own-muted: #a9a59c;
+    --own-line: #3d3b37;
+    --own-ring: #7aa7ef;
+    --own-hover: #302e2a;
+    --paper: #2f2d29;
+    --paper-back: #34322d;
+    --rule-red: #b0565a;
+    --rule-blue: rgb(122 160 214 / 0.18);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --own-bg: #262624;
+  --own-text: #f2f0ea;
+  --own-muted: #a9a59c;
+  --own-line: #3d3b37;
+  --own-ring: #7aa7ef;
+  --own-hover: #302e2a;
+  --paper: #2f2d29;
+  --paper-back: #34322d;
+  --rule-red: #b0565a;
+  --rule-blue: rgb(122 160 214 / 0.18);
+}
+
+:root {
+  --bg: var(--color-background-primary, var(--own-bg));
+  --text: var(--color-text-primary, var(--own-text));
+  --muted: var(--color-text-secondary, var(--own-muted));
+  --line: var(--color-border-tertiary, var(--own-line));
+  --ring: var(--color-ring-primary, var(--own-ring));
+  --hover: var(--color-background-secondary, var(--own-hover));
+  --radius: var(--border-radius-lg, 12px);
+  --font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif);
+  --card-shadow: var(--shadow-sm, 0 1px 2px rgb(0 0 0 / 0.08), 0 2px 6px rgb(0 0 0 / 0.06));
+  --flip: 420ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: var(--font-text-md-size, 15px) / var(--font-text-md-line-height, 1.45) var(--font);
+}
+
+main { padding: 14px 16px 16px; }
+
+.message, .empty { margin: 0; color: var(--muted); }
+
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+h1 {
+  margin: 0;
+  font-size: var(--font-heading-sm-size, 18px);
+  font-weight: var(--font-weight-semibold, 600);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.count {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+  font-variant-numeric: tabular-nums;
+}
+
+.refresh {
+  flex: none;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--border-radius-full, 999px);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-text-sm-size, 13px);
+  cursor: pointer;
+}
+.refresh:hover { background: var(--hover); }
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+.card {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  perspective: 900px;
+  border-radius: var(--radius);
+}
+.card:focus-visible, .refresh:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Both faces share one grid cell, so the card is as tall as its longer side. */
+.card-inner {
+  display: grid;
+  transition: transform var(--flip);
+  transform-style: preserve-3d;
+}
+.card[aria-pressed='true'] .card-inner { transform: rotateY(180deg); }
+
+.face, .card-static {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 116px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--card-shadow);
+  backface-visibility: hidden;
+}
+
+.face-front, .card-static {
+  background:
+    linear-gradient(var(--rule-red), var(--rule-red)) 0 34px / 100% 1px no-repeat,
+    repeating-linear-gradient(to bottom, transparent 0 23px, var(--rule-blue) 23px 24px) 0 35px / 100% calc(100% - 35px) no-repeat,
+    var(--paper);
+}
+.face-back { background: var(--paper-back); transform: rotateY(180deg); }
+
+.face-label {
+  color: var(--muted);
+  font-size: var(--font-text-xs-size, 11px);
+  font-weight: var(--font-weight-medium, 500);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.face-text {
+  font-size: var(--font-text-lg-size, 17px);
+  line-height: 24px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.more-steps { color: var(--muted); font-size: var(--font-text-xs-size, 12px); padding-left: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .card-inner { transition: none; }
+}

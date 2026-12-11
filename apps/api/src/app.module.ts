@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { McpModule } from './mcp/mcp.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './db/database.module';
@@ -26,6 +27,7 @@ import { StepTypesModule } from './step-types/step-types.module';
     CardsModule,
     CardTemplatesModule,
     StepTypesModule,
+    McpModule,
   ],
   controllers: [AppController],
   providers: [AppService],

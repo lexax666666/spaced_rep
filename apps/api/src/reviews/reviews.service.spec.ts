@@ -95,8 +95,8 @@ describe('ReviewsService', () => {
   });
 
   describe('reviewCard - Happy Path', () => {
-    // Already failing on main before the monorepo move. Marked so CI can pass; remove `.failing` once the scheduler behaviour is decided.
-    it.failing('should successfully review a new card with Rating.Good', async () => {
+    // Already failing on main before the monorepo move. Marked so CI can pass; remove `.fails` once the scheduler behaviour is decided.
+    it.fails('should successfully review a new card with Rating.Good', async () => {
       const reviewTimeString = '2025-01-01T12:00:00-05:00';
       const reviewTime = new Date(reviewTimeString);
 

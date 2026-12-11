@@ -255,7 +255,8 @@ describe('step types migrations', () => {
   });
 
   // Runs after the block above, on the same database: it needs the rows that
-  // 0006 to 0009 converted. Jest runs describe blocks in the order written.
+  // 0006 to 0009 converted. Vitest runs describe blocks in the order written
+  // (sequence.shuffle is off).
   describe('0010: two built-in step types replace the five', () => {
     // A card in the bin, with a step and a review, is removed like any other.
     const seedBinnedCard = async () => {
