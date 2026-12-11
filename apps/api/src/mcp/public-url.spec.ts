@@ -47,4 +47,24 @@ describe('allowsBetterAuthSignUp', () => {
     expect(allowsBetterAuthSignUp({ FLY_APP_NAME: 'spaced-rep-api-staging' })).toBe(false);
     expect(allowsBetterAuthSignUp({ FLY_APP_NAME: 'spaced-rep-api' })).toBe(false);
   });
+
+  it('should allow sign-up anywhere BETTER_AUTH_OPEN_SIGN_UP is true', () => {
+    expect(
+      allowsBetterAuthSignUp({
+        FLY_APP_NAME: 'spaced-rep-api-staging',
+        BETTER_AUTH_OPEN_SIGN_UP: 'true',
+      }),
+    ).toBe(true);
+  });
+
+  it('should keep sign-up closed for any other value of the flag', () => {
+    for (const value of ['', 'false', 'TRUE', '1', 'yes']) {
+      expect(
+        allowsBetterAuthSignUp({
+          FLY_APP_NAME: 'spaced-rep-api-staging',
+          BETTER_AUTH_OPEN_SIGN_UP: value,
+        }),
+      ).toBe(false);
+    }
+  });
 });

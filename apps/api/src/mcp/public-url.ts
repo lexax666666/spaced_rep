@@ -27,12 +27,16 @@ export function mcpResourceUrl(publicUrl: string): string {
 const PREVIEW_APP = /-pr-\d+$/;
 
 /**
- * Whether new accounts may be created through Better Auth here. Only on a pull
- * request's preview and locally, where every account is a throwaway: the
- * `users` table is shared with POST /auth/register and nothing verifies an
- * email yet, so open sign-up on staging or production would let anyone claim
- * someone else's address.
+ * Whether new accounts may be created through Better Auth here: on a pull
+ * request's preview and locally, where every account is a throwaway, and
+ * wherever BETTER_AUTH_OPEN_SIGN_UP is exactly "true" (set on staging, so MCP
+ * can be tried there). Nothing verifies an email yet, so an open sign-up lets
+ * anyone claim someone else's address, as POST /auth/register already does;
+ * production keeps it closed until emails are verified.
  */
 export function allowsBetterAuthSignUp(env: NodeJS.ProcessEnv): boolean {
+  if (env.BETTER_AUTH_OPEN_SIGN_UP === 'true') {
+    return true;
+  }
   return !env.FLY_APP_NAME || PREVIEW_APP.test(env.FLY_APP_NAME);
 }
