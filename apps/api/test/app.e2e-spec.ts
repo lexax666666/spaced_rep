@@ -422,6 +422,136 @@ describe('App (e2e)', () => {
 
   // ─── Step Type Endpoints ─────────────────────────────────
 
+  describe('Cards in a batch', () => {
+    let batchDeckId: string;
+
+    const flashcards = (count: number, versionId = flashCardVersionId) =>
+      Array.from({ length: count }, (_, index) => ({
+        steps: [
+          {
+            stepTypeVersionId: versionId,
+            label: 'Flashcard',
+            data: { front: `front ${index + 1}`, back: `back ${index + 1}` },
+          },
+        ],
+      }));
+
+    const cardCount = async (): Promise<number> => {
+      const res = await request(app.getHttpServer())
+        .get(`/decks/${batchDeckId}/cards`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      return (res.body as unknown[]).length;
+    };
+
+    beforeEach(async () => {
+      const res = await request(app.getHttpServer())
+        .post('/decks')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ name: 'Batch deck', newCardsPerDay: 20, reviewCardsPerDay: 200 })
+        .expect(201);
+      batchDeckId = (res.body as { id: string }).id;
+    });
+
+    it('POST /decks/:deckId/cards/batch — should save every card and return their ids', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/decks/${batchDeckId}/cards/batch`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ cards: flashcards(3) })
+        .expect(201);
+
+      expect(res.body).toEqual({
+        dryRun: false,
+        cards: 3,
+        cardIds: [expect.any(String), expect.any(String), expect.any(String)],
+      });
+      expect(await cardCount()).toBe(3);
+    });
+
+    it('POST /decks/:deckId/cards/batch — should answer a dry run with 200 and save nothing', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/decks/${batchDeckId}/cards/batch`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ cards: flashcards(2), dryRun: true })
+        .expect(200);
+
+      expect(res.body).toEqual({ dryRun: true, cards: 2, cardIds: [] });
+      expect(await cardCount()).toBe(0);
+    });
+
+    it('POST /decks/:deckId/cards/batch — should save once for a request sent twice with one Idempotency-Key', async () => {
+      const send = () =>
+        request(app.getHttpServer())
+          .post(`/decks/${batchDeckId}/cards/batch`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .set('Idempotency-Key', 'batch-key-1')
+          .send({ cards: flashcards(2) })
+          .expect(201);
+
+      const first = await send();
+      const retry = await send();
+
+      expect(retry.body).toEqual(first.body);
+      expect(await cardCount()).toBe(2);
+    });
+
+    it('POST /decks/:deckId/cards/batch — should return 409 for a used Idempotency-Key with other cards', async () => {
+      const send = (count: number) =>
+        request(app.getHttpServer())
+          .post(`/decks/${batchDeckId}/cards/batch`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .set('Idempotency-Key', 'batch-key-2')
+          .send({ cards: flashcards(count) });
+
+      await send(1).expect(201);
+      const res = await send(2).expect(409);
+
+      expect(res.body.message).toBe(
+        'This idempotency key was already used for a different request',
+      );
+      expect(await cardCount()).toBe(1);
+    });
+
+    it('POST /decks/:deckId/cards/batch — should save nothing and name the card when one is wrong', async () => {
+      const cards = flashcards(3);
+      cards[1] = flashcards(1, '00000000-0000-7000-8000-000000000000')[0];
+
+      const res = await request(app.getHttpServer())
+        .post(`/decks/${batchDeckId}/cards/batch`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ cards })
+        .expect(404);
+
+      expect(res.body.message).toBe(
+        'cards[1].steps[0]: step type version not found',
+      );
+      expect(await cardCount()).toBe(0);
+    });
+
+    it('POST /decks/:deckId/cards/batch — should return 400 for no cards, no body, and a deck id that is not a UUID', async () => {
+      const post = (path: string) =>
+        request(app.getHttpServer())
+          .post(path)
+          .set('Authorization', `Bearer ${accessToken}`);
+
+      await post(`/decks/${batchDeckId}/cards/batch`).send({ cards: [] }).expect(400);
+      await post(`/decks/${batchDeckId}/cards/batch`).expect(400);
+      await post('/decks/not-a-uuid/cards/batch').send({ cards: flashcards(1) }).expect(400);
+    });
+
+    it('POST /decks/:deckId/cards/batch — should return 404 for an unknown deck and 401 without token', async () => {
+      await request(app.getHttpServer())
+        .post('/decks/00000000-0000-7000-8000-000000000000/cards/batch')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ cards: flashcards(1) })
+        .expect(404);
+      await request(app.getHttpServer())
+        .post(`/decks/${batchDeckId}/cards/batch`)
+        .send({ cards: flashcards(1) })
+        .expect(401);
+    });
+  });
+
   describe('Step types', () => {
     it('GET /step-types — should list built-in step types with their current version', async () => {
       const res = await request(app.getHttpServer())

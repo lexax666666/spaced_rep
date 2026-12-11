@@ -1,25 +1,97 @@
 import { UseFilters } from '@nestjs/common';
 import { Payload } from '@nestjs/microservices';
 import { McpController, Tool } from '@rekog/mcp-nest';
+import { MAX_IDEMPOTENCY_KEY_LENGTH } from '@repo/db';
 import { CARDS_VIEW_URI, type CardsViewData } from '@repo/mcp-ui/contract';
 import { z } from 'zod';
 import { CardTemplatesService } from '../../card-templates/card-templates.service';
-import { CardsService } from '../../cards/cards.service';
+import { MAX_CARDS_PER_BATCH } from '../../cards/cards.dto';
+import { CardsService, type CardWithSteps } from '../../cards/cards.service';
+import {
+  MAX_STEPS_PER_CARD,
+  MAX_STEP_LABEL_LENGTH,
+} from '../../cards/steps.validation';
 import { pageParams } from '../../common/pagination';
-import { StepTypesService } from '../../step-types/step-types.service';
 import { cardsViewOutput, toCardsViewData } from '../cards-view';
 import { McpUserId } from './mcp-user-id.decorator';
 import { ToolErrorFilter } from './tool-error.filter';
 import { READ_ONLY, WRITES } from './tool-hints';
 
-export const FLASH_CARD_STEP_TYPE = 'FLASH_CARD_GENERAL';
+// What a model fills in for one step. CardsService checks each step again,
+// with the rules the REST routes use.
+const stepParams = z.object({
+  stepTypeVersionId: z
+    .uuid()
+    .describe('Which step type version draws this step: latestVersion.id from list_step_types'),
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_STEP_LABEL_LENGTH)
+    .describe('A short name for the step, such as "Flashcard"'),
+  data: z
+    .record(z.string(), z.unknown())
+    .describe(
+      "What the step shows, in the shape its step type's fieldSchema and sampleData describe. " +
+        'For the built-in FLASH_CARD_GENERAL type: { "front": "...", "back": "..." }',
+    ),
+});
 
-const MAX_CARD_SIDE_LENGTH = 10_000;
+const createCardsParams = z.object({
+  deckId: z.uuid().describe('The deck to add the cards to, from list_decks or create_deck'),
+  cards: z
+    .array(
+      z.object({
+        steps: z
+          .array(stepParams)
+          .min(1)
+          .max(MAX_STEPS_PER_CARD)
+          .describe('The steps of one card, in the order they are shown'),
+      }),
+    )
+    .min(1)
+    .max(MAX_CARDS_PER_BATCH)
+    .describe(`1 to ${MAX_CARDS_PER_BATCH} cards. They are saved together: all of them or none`),
+  dryRun: z
+    .boolean()
+    .default(false)
+    .describe(
+      'true: check the deck, the step type versions and the shape of every step, and save nothing. ' +
+        "It does not check a step's data against its step type's fieldSchema",
+    ),
+  idempotencyKey: z
+    .string()
+    .min(1)
+    .max(MAX_IDEMPOTENCY_KEY_LENGTH)
+    .optional()
+    .describe(
+      'Any text of your choosing, new for each save. Send the same one only to retry that same save: ' +
+        'it is then answered with the first result and nothing more is saved',
+    ),
+});
 
-const createFlashcardParams = z.object({
-  deckId: z.uuid().describe('The deck to add the card to, from list_decks or create_deck'),
-  front: z.string().trim().min(1).max(MAX_CARD_SIDE_LENGTH).describe('The question side'),
-  back: z.string().trim().min(1).max(MAX_CARD_SIDE_LENGTH).describe('The answer side'),
+const updateCardParams = z.object({
+  deckId: z.uuid().describe('The deck the card is in'),
+  cardId: z.uuid().describe('The card, from list_cards'),
+  steps: z
+    .array(
+      stepParams.extend({
+        id: z
+          .uuid()
+          .optional()
+          .describe('The id of an existing step to keep, from get_card. Leave out for a new step'),
+      }),
+    )
+    .min(1)
+    .max(MAX_STEPS_PER_CARD)
+    .describe("The card's full list of steps, in order"),
+  removeStepIds: z
+    .array(z.uuid())
+    .max(MAX_STEPS_PER_CARD)
+    .default([])
+    .describe(
+      'The ids of the existing steps to delete. Every existing step must be in steps with its id, or here',
+    ),
 });
 
 const listCardsParams = z.object({
@@ -32,9 +104,26 @@ const getCardParams = z.object({
   cardId: z.uuid().describe('The card, from list_cards'),
 });
 
-type CreateFlashcardParams = z.infer<typeof createFlashcardParams>;
+type CreateCardsParams = z.infer<typeof createCardsParams>;
+type UpdateCardParams = z.infer<typeof updateCardParams>;
 type ListCardsParams = z.infer<typeof listCardsParams>;
 type GetCardParams = z.infer<typeof getCardParams>;
+
+/** A card as the tools return it: no owner, no scheduling. */
+function toCardAnswer(card: CardWithSteps) {
+  return {
+    id: card.id,
+    deckId: card.deckId,
+    templateId: card.templateId,
+    createdAt: card.createdAt,
+    steps: card.steps.map(({ id, label, stepTypeVersionId, data }) => ({
+      id,
+      label,
+      stepTypeVersionId,
+      data,
+    })),
+  };
+}
 
 /** MCP tools over the cards in the signed-in user's decks. */
 @McpController()
@@ -43,38 +132,47 @@ export class CardToolsController {
   constructor(
     private readonly cardsService: CardsService,
     private readonly cardTemplatesService: CardTemplatesService,
-    private readonly stepTypesService: StepTypesService,
   ) {}
 
   @Tool({
-    name: 'create_flashcard',
-    title: 'Create Flashcard',
+    name: 'create_cards',
+    title: 'Create Cards',
     description:
-      "Adds a flashcard with a front and a back to one of the signed-in user's decks.",
-    parameters: createFlashcardParams,
+      `Adds 1 to ${MAX_CARDS_PER_BATCH} cards to one of the signed-in user's decks in one save: all of them ` +
+      'or none. Each card is a list of steps; each step names a step type version (from list_step_types) ' +
+      'and carries its data. First call with dryRun: true, show the user the cards, and save only after ' +
+      'they agree. An error names the card and step that is wrong, such as cards[3].steps[0].',
+    parameters: createCardsParams,
     annotations: WRITES,
   })
-  async createFlashcard(
-    @Payload() params: CreateFlashcardParams,
-    @McpUserId() userId: string,
-  ) {
-    const stepTypes = await this.stepTypesService.findAll(userId);
-    const flashcard = stepTypes.find(
-      (type) => type.userId === null && type.name === FLASH_CARD_STEP_TYPE,
+  async createCards(@Payload() params: CreateCardsParams, @McpUserId() userId: string) {
+    const { deckId, idempotencyKey, ...batch } = params;
+    return this.cardsService.createMany(userId, deckId, batch, idempotencyKey);
+  }
+
+  @Tool({
+    name: 'update_card',
+    title: 'Update Card',
+    description:
+      "Replaces the steps of one card in one of the signed-in user's decks. Send the full list, in order: " +
+      'a step sent with its id is kept and changed, and a step without an id is added. To delete an ' +
+      'existing step, leave it out of steps and name its id in removeStepIds; a step that is in neither ' +
+      'is an error, so nothing is deleted by forgetting it. A deleted step and its review history cannot ' +
+      'be brought back. Read the card with get_card first, show the user the new card and which steps ' +
+      'go, and save only after they agree.',
+    parameters: updateCardParams,
+    // It can delete steps, and their review history with them.
+    annotations: { ...WRITES, destructiveHint: true },
+  })
+  async updateCard(@Payload() params: UpdateCardParams, @McpUserId() userId: string) {
+    const card = await this.cardsService.update(
+      userId,
+      params.deckId,
+      params.cardId,
+      { steps: params.steps },
+      { removeStepIds: params.removeStepIds },
     );
-    if (!flashcard) {
-      throw new Error(`The built-in ${FLASH_CARD_STEP_TYPE} step type is missing`);
-    }
-    const card = await this.cardsService.create(userId, params.deckId, {
-      steps: [
-        {
-          stepTypeVersionId: flashcard.latestVersion.id,
-          label: 'Flashcard',
-          data: { front: params.front, back: params.back },
-        },
-      ],
-    });
-    return { id: card.id, deckId: card.deckId, steps: card.steps.length };
+    return toCardAnswer(card);
   }
 
   @Tool({
@@ -117,19 +215,9 @@ export class CardToolsController {
     annotations: READ_ONLY,
   })
   async getCard(@Payload() params: GetCardParams, @McpUserId() userId: string) {
-    const card = await this.cardsService.findOne(userId, params.deckId, params.cardId);
-    return {
-      id: card.id,
-      deckId: card.deckId,
-      templateId: card.templateId,
-      createdAt: card.createdAt,
-      steps: card.steps.map(({ id, label, stepTypeVersionId, data }) => ({
-        id,
-        label,
-        stepTypeVersionId,
-        data,
-      })),
-    };
+    return toCardAnswer(
+      await this.cardsService.findOne(userId, params.deckId, params.cardId),
+    );
   }
 
   @Tool({
