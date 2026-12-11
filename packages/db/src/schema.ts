@@ -401,6 +401,43 @@ export const reviewStepResults = pgTable(
   ],
 );
 
+// Upper bound, in characters, for the key a client sends to mark a retry.
+export const MAX_IDEMPOTENCY_KEY_LENGTH = 200;
+
+// A save that was sent with a key, so that sending it again answers with the
+// first result instead of saving twice. The row is written in the same
+// transaction as the save: it exists only if the save happened.
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    id: uuid('id')
+      .primaryKey()
+      .default(sql`uuid_generate_v7()`),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    // Chosen by the client, and its own to reuse: a key is unique per user.
+    key: text('key').notNull(),
+    // SHA-256 of the request, so the same key with another request is refused.
+    requestHash: text('request_hash').notNull(),
+    // What the save answered, to answer a retry with.
+    response: jsonb('response').notNull(),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    // Also serves lookups by user_id, its first column.
+    unique('idempotency_keys_user_id_key_unique').on(table.userId, table.key),
+    check(
+      'idempotency_keys_key_length',
+      sql`length(${table.key}) between 1 and ${sql.raw(String(MAX_IDEMPOTENCY_KEY_LENGTH))}`,
+    ),
+    check(
+      'idempotency_keys_response_is_object',
+      sql`jsonb_typeof(${table.response}) = 'object'`,
+    ),
+  ],
+);
+
 // Sign-in through Better Auth (a proof of concept for MCP sign-in): its sessions,
 // passwords, signing keys and the OAuth server that MCP clients sign in with.
 // The columns are Better Auth 1.7.30's; ids, timestamps and indexes follow this

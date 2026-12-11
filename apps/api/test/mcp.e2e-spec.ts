@@ -204,6 +204,32 @@ describe('MCP (e2e)', () => {
     return JSON.parse(block.text) as T;
   }
 
+  /** The built-in flashcard type's version, which create_cards needs named. */
+  async function flashcardVersion(): Promise<string> {
+    const { rows } = await pool.query<{ id: string }>(
+      `SELECT v.id FROM step_type_versions v JOIN step_types t ON t.id = v.step_type_id
+       WHERE t.name = 'FLASH_CARD_GENERAL' AND t.user_id IS NULL`,
+    );
+    return rows[0].id;
+  }
+
+  const flashcardStep = async (front: string, back: string) => ({
+    stepTypeVersionId: await flashcardVersion(),
+    label: 'Flashcard',
+    data: { front, back },
+  });
+
+  /** Adds one flashcard with create_cards and returns its id. */
+  async function addFlashcard(client: Client, deckId: string, front: string, back: string): Promise<string> {
+    const result = toolJson<{ cardIds: string[] }>(
+      await client.callTool({
+        name: 'create_cards',
+        arguments: { deckId, cards: [{ steps: [await flashcardStep(front, back)] }] },
+      }),
+    );
+    return result.cardIds[0];
+  }
+
   /** What the model reads when a tool fails. */
   function toolErrorText(result: { content: unknown; isError?: boolean }): string {
     expect(result.isError).toBe(true);
@@ -302,17 +328,18 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the eight tools with titles and hints', async () => {
+    it('should list the nine tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
+        'create_cards',
         'create_deck',
-        'create_flashcard',
         'get_card',
         'get_step_type_version',
         'list_card_templates',
         'list_cards',
         'list_decks',
         'list_step_types',
+        'update_card',
       ]);
       for (const tool of tools) {
         expect(tool.title).toBeTruthy();
@@ -320,7 +347,7 @@ describe('MCP (e2e)', () => {
       }
     });
 
-    it('should create a deck, list it and add a flashcard as the signed-in user', async () => {
+    it('should create a deck, list it and add a card as the signed-in user', async () => {
       const deck = toolJson<{ id: string; name: string }>(
         await client.callTool({ name: 'create_deck', arguments: { name: 'Spanish' } }),
       );
@@ -331,17 +358,11 @@ describe('MCP (e2e)', () => {
       );
       expect(decks.map((item) => item.id)).toEqual([deck.id]);
 
-      const card = toolJson<{ id: string; deckId: string; steps: number }>(
-        await client.callTool({
-          name: 'create_flashcard',
-          arguments: { deckId: deck.id, front: 'el perro', back: 'the dog' },
-        }),
-      );
-      expect(card).toMatchObject({ deckId: deck.id, steps: 1 });
+      const cardId = await addFlashcard(client, deck.id, 'el perro', 'the dog');
 
       const { rows } = await pool.query<{ user_id: string; data: unknown }>(
         `SELECT c.user_id, s.data FROM cards c JOIN steps s ON s.card_id = c.id WHERE c.id = $1`,
-        [card.id],
+        [cardId],
       );
       expect(rows).toEqual([{ user_id: userId, data: { front: 'el perro', back: 'the dog' } }]);
     });
@@ -350,8 +371,8 @@ describe('MCP (e2e)', () => {
       const deckId = await someoneElsesDeck();
 
       const added = await client.callTool({
-        name: 'create_flashcard',
-        arguments: { deckId, front: 'a', back: 'b' },
+        name: 'create_cards',
+        arguments: { deckId, cards: [{ steps: [await flashcardStep('a', 'b')] }] },
       });
       expect(toolErrorText(added)).toBe('Deck not found');
 
@@ -443,7 +464,7 @@ describe('MCP (e2e)', () => {
         await client.callTool({ name: 'create_deck', arguments: { name: 'French' } }),
       );
       for (const [front, back] of [['le chien', 'the dog'], ['le chat', 'the cat']]) {
-        await client.callTool({ name: 'create_flashcard', arguments: { deckId: deck.id, front, back } });
+        await addFlashcard(client, deck.id, front, back);
       }
 
       const result = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.id } });
@@ -500,14 +521,6 @@ describe('MCP (e2e)', () => {
         return version.rows[0].id;
       }
 
-      async function flashcardVersionId(): Promise<string> {
-        const { rows } = await pool.query<{ id: string }>(
-          `SELECT v.id FROM step_type_versions v JOIN step_types t ON t.id = v.step_type_id
-           WHERE t.name = 'FLASH_CARD_GENERAL' AND t.user_id IS NULL`,
-        );
-        return rows[0].id;
-      }
-
       it('should list the step types the user can use, marked built-in or own, without code', async () => {
         await someoneElsesVersion();
 
@@ -518,7 +531,7 @@ describe('MCP (e2e)', () => {
         expect(types.map((type) => type.name)).toEqual(['FLASH_CARD_GENERAL']);
         expect(types[0].builtIn).toBe(true);
         expect(types[0].latestVersion).toMatchObject({
-          id: await flashcardVersionId(),
+          id: await flashcardVersion(),
           version: 1,
           fieldSchema: {},
           sampleData: {},
@@ -527,7 +540,7 @@ describe('MCP (e2e)', () => {
       });
 
       it('should return a version with the parts of its code that were asked for', async () => {
-        const versionId = await flashcardVersionId();
+        const versionId = await flashcardVersion();
         await pool.query(
           `UPDATE step_type_versions SET html = '<p></p>', css = 'p {}', js = 'function render() {}' WHERE id = $1`,
           [versionId],
@@ -596,12 +609,7 @@ describe('MCP (e2e)', () => {
         const deck = toolJson<{ id: string }>(
           await client.callTool({ name: 'create_deck', arguments: { name: 'One card' } }),
         );
-        const created = toolJson<{ id: string }>(
-          await client.callTool({
-            name: 'create_flashcard',
-            arguments: { deckId: deck.id, front: 'la casa', back: 'the house' },
-          }),
-        );
+        const created = { id: await addFlashcard(client, deck.id, 'la casa', 'the house') };
 
         const card = toolJson<{
           id: string;
@@ -614,7 +622,7 @@ describe('MCP (e2e)', () => {
           {
             id: expect.any(String),
             label: 'Flashcard',
-            stepTypeVersionId: await flashcardVersionId(),
+            stepTypeVersionId: await flashcardVersion(),
             data: { front: 'la casa', back: 'the house' },
           },
         ]);
@@ -644,12 +652,7 @@ describe('MCP (e2e)', () => {
             toolJson<{ id: string }>(await client.callTool({ name: 'create_deck', arguments: { name } })),
           ),
         );
-        const card = toolJson<{ id: string }>(
-          await client.callTool({
-            name: 'create_flashcard',
-            arguments: { deckId: home.id, front: 'a', back: 'b' },
-          }),
-        );
+        const card = { id: await addFlashcard(client, home.id, 'a', 'b') };
 
         const result = await client.callTool({
           name: 'get_card',
@@ -657,6 +660,151 @@ describe('MCP (e2e)', () => {
         });
 
         expect(toolErrorText(result)).toBe('Card not found');
+      });
+    });
+
+    describe('Creating and editing cards', () => {
+      const newDeck = async (name: string): Promise<string> =>
+        toolJson<{ id: string }>(await client.callTool({ name: 'create_deck', arguments: { name } })).id;
+
+      const cardsIn = async (deckId: string): Promise<number> =>
+        (
+          (await client.callTool({ name: 'list_cards', arguments: { deckId } })).structuredContent as {
+            total: number;
+          }
+        ).total;
+
+      it('should describe create_cards so a model can fill it in, and mark update_card destructive', async () => {
+        const { tools } = await client.listTools();
+        const createCards = tools.find((tool) => tool.name === 'create_cards');
+        const updateCard = tools.find((tool) => tool.name === 'update_card');
+
+        const cards = createCards?.inputSchema.properties?.cards as {
+          items: { properties: { steps: { items: { properties: Record<string, unknown> } } } };
+        };
+        expect(Object.keys(cards.items.properties.steps.items.properties).sort()).toEqual([
+          'data',
+          'label',
+          'stepTypeVersionId',
+        ]);
+        expect(createCards?.inputSchema.required).toEqual(expect.arrayContaining(['deckId', 'cards']));
+        expect(createCards?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+        expect(updateCard?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+      });
+
+      it('should check a batch with dryRun and save nothing, then save it', async () => {
+        const deckId = await newDeck('Animals');
+        const cards = [
+          { steps: [await flashcardStep('el perro', 'the dog')] },
+          { steps: [await flashcardStep('el gato', 'the cat')] },
+        ];
+
+        const checked = toolJson(
+          await client.callTool({ name: 'create_cards', arguments: { deckId, cards, dryRun: true } }),
+        );
+        expect(checked).toEqual({ dryRun: true, cards: 2, cardIds: [] });
+        expect(await cardsIn(deckId)).toBe(0);
+
+        const saved = toolJson<{ cardIds: string[] }>(
+          await client.callTool({ name: 'create_cards', arguments: { deckId, cards } }),
+        );
+        expect(saved).toEqual({ dryRun: false, cards: 2, cardIds: [expect.any(String), expect.any(String)] });
+        expect(await cardsIn(deckId)).toBe(2);
+      });
+
+      it('should name the card and step that is wrong, and save none of the batch', async () => {
+        const deckId = await newDeck('Half wrong');
+        const wrong = { ...(await flashcardStep('a', 'b')), stepTypeVersionId: '00000000-0000-7000-8000-000000000000' };
+
+        const result = await client.callTool({
+          name: 'create_cards',
+          arguments: { deckId, cards: [{ steps: [await flashcardStep('ok', 'ok')] }, { steps: [wrong] }] },
+        });
+
+        expect(toolErrorText(result)).toBe('cards[1].steps[0]: step type version not found');
+        expect(await cardsIn(deckId)).toBe(0);
+      });
+
+      it('should save once when a save is retried with the same idempotencyKey', async () => {
+        const deckId = await newDeck('Retried');
+        const args = {
+          deckId,
+          cards: [{ steps: [await flashcardStep('uno', 'one')] }],
+          idempotencyKey: 'retry-1',
+        };
+
+        const first = toolJson(await client.callTool({ name: 'create_cards', arguments: args }));
+        const retry = toolJson(await client.callTool({ name: 'create_cards', arguments: args }));
+
+        expect(retry).toEqual(first);
+        expect(await cardsIn(deckId)).toBe(1);
+
+        const other = await client.callTool({
+          name: 'create_cards',
+          arguments: { ...args, cards: [{ steps: [await flashcardStep('dos', 'two')] }] },
+        });
+        expect(toolErrorText(other)).toBe('This idempotency key was already used for a different request');
+      });
+
+      it("should replace a card's steps: keep one by its id, change it, add one, and delete one only when it is named", async () => {
+        const deckId = await newDeck('Edited');
+        const [cardId] = toolJson<{ cardIds: string[] }>(
+          await client.callTool({
+            name: 'create_cards',
+            arguments: {
+              deckId,
+              cards: [{ steps: [await flashcardStep('el perro', 'the dgo'), await flashcardStep('extra', 'extra')] }],
+            },
+          }),
+        ).cardIds;
+        type CardAnswer = { id: string; steps: { id: string; label: string; data: unknown }[] };
+        const before = toolJson<CardAnswer>(
+          await client.callTool({ name: 'get_card', arguments: { deckId, cardId } }),
+        );
+
+        const change = {
+          deckId,
+          cardId,
+          steps: [
+            { ...(await flashcardStep('el perro', 'the dog')), id: before.steps[0].id },
+            await flashcardStep('nuevo', 'new'),
+          ],
+        };
+
+        // A step left out is deleted only when it is named: forgetting one is not a delete.
+        const forgotten = await client.callTool({ name: 'update_card', arguments: change });
+        expect(toolErrorText(forgotten)).toContain(`Step ${before.steps[1].id} is not in steps`);
+        expect(toolErrorText(forgotten)).toContain('removeStepIds');
+
+        const updated = toolJson<CardAnswer>(
+          await client.callTool({
+            name: 'update_card',
+            arguments: { ...change, removeStepIds: [before.steps[1].id] },
+          }),
+        );
+
+        expect(updated.id).toBe(cardId);
+        expect(updated.steps.map((step) => step.data)).toEqual([
+          { front: 'el perro', back: 'the dog' },
+          { front: 'nuevo', back: 'new' },
+        ]);
+        // The corrected step is the same step; the one left out is gone.
+        expect(updated.steps[0].id).toBe(before.steps[0].id);
+        expect(updated.steps.map((step) => step.id)).not.toContain(before.steps[1].id);
+        expect(updated).not.toHaveProperty('userId');
+      });
+
+      it("should answer update_card on another user's deck, and on an unknown card, as not found", async () => {
+        const deckId = await newDeck('No such card');
+        const steps = [await flashcardStep('a', 'b')];
+
+        for (const deck of [deckId, await someoneElsesDeck()]) {
+          const result = await client.callTool({
+            name: 'update_card',
+            arguments: { deckId: deck, cardId: '00000000-0000-7000-8000-000000000000', steps },
+          });
+          expect(toolErrorText(result)).toBe('Card not found');
+        }
       });
     });
 

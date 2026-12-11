@@ -8,6 +8,7 @@ import { StepsDao } from './steps.dao';
 import { ReviewStepResultsDao } from './review-step-results.dao';
 import { CardTemplatesDao } from './card-templates.dao';
 import { StepTypesDao } from './step-types.dao';
+import { IdempotencyKeysDao } from './idempotency-keys.dao';
 
 @Module({
   imports: [DatabaseModule],
@@ -20,6 +21,7 @@ import { StepTypesDao } from './step-types.dao';
     ReviewStepResultsDao,
     CardTemplatesDao,
     StepTypesDao,
+    IdempotencyKeysDao,
   ],
   exports: [
     CardsDao,
@@ -30,6 +32,7 @@ import { StepTypesDao } from './step-types.dao';
     ReviewStepResultsDao,
     CardTemplatesDao,
     StepTypesDao,
+    IdempotencyKeysDao,
   ],
 })
 export class RepositoriesModule {}

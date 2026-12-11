@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   MAX_STEPS_PER_CARD,
+  MAX_STEP_DATA_DEPTH,
   MAX_STEP_LABEL_LENGTH,
   parseSteps,
 } from './steps.validation';
@@ -22,6 +23,36 @@ describe('parseSteps', () => {
 
   it('should leave id out when none is given', () => {
     expect(parseSteps([validStep])[0]).not.toHaveProperty('id');
+  });
+
+  describe('how deep data may nest', () => {
+    // { a: { a: ... { a: 1 } } }, with `levels` objects one inside the other.
+    const nested = (levels: number): Record<string, unknown> => {
+      let value: Record<string, unknown> = { a: 1 };
+      for (let level = 1; level < levels; level += 1) value = { a: value };
+      return value;
+    };
+
+    it('should accept data nested as deep as the limit', () => {
+      const data = nested(MAX_STEP_DATA_DEPTH);
+
+      expect(parseSteps([{ ...validStep, data }])[0].data).toEqual(data);
+    });
+
+    it('should refuse data nested one level deeper', () => {
+      expect(() =>
+        parseSteps([{ ...validStep, data: nested(MAX_STEP_DATA_DEPTH + 1) }]),
+      ).toThrow(`must not nest deeper than ${MAX_STEP_DATA_DEPTH} levels`);
+    });
+
+    it('should refuse very deep data with a 400, not a crash', () => {
+      let list: unknown = [];
+      for (let level = 0; level < 100_000; level += 1) list = [list];
+
+      expect(() =>
+        parseSteps([{ ...validStep, data: { list } }]),
+      ).toThrow(BadRequestException);
+    });
   });
 
   it('should accept an empty list', () => {

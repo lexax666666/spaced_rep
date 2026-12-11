@@ -19,6 +19,24 @@ export const containsNul = (value: unknown): boolean =>
     ? value.includes(NUL)
     : (JSON.stringify(value) ?? '').includes('\\u0000');
 
+/**
+ * True when a JSON value nests objects and arrays more than `max` levels
+ * deep. Walks with its own stack, so a value nested a hundred thousand deep
+ * is measured, not crashed on.
+ */
+export function isNestedDeeperThan(value: unknown, max: number): boolean {
+  const pending: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
+  for (let item = pending.pop(); item; item = pending.pop()) {
+    if (typeof item.value !== 'object' || item.value === null) continue;
+    const depth = item.depth + 1;
+    if (depth > max) return true;
+    for (const child of Object.values(item.value)) {
+      pending.push({ value: child, depth });
+    }
+  }
+  return false;
+}
+
 /** A string of at most `max` characters that Postgres can store. */
 export const text = (max: number) =>
   z

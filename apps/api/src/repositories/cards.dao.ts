@@ -105,6 +105,32 @@ export class CardsDao {
     return result[0];
   }
 
+  /**
+   * Inserts `count` empty cards into a deck with one statement and returns
+   * their ids, largest first. Ids are UUID v7, so that is the order the card
+   * list shows cards made at the same instant: newest first, then by id.
+   */
+  async insertCards(
+    data: InsertCardInput,
+    count: number,
+    tx: NodePgDatabase,
+  ): Promise<string[]> {
+    if (count === 0) return [];
+
+    const rows = await tx
+      .insert(cards)
+      .values(
+        Array.from({ length: count }, () => ({
+          userId: data.userId,
+          deckId: data.deckId,
+          templateId: data.templateId ?? null,
+        })),
+      )
+      .returning({ id: cards.id });
+
+    return rows.map((row) => row.id).sort((a, b) => (a < b ? 1 : -1));
+  }
+
   async getCardsByDeckId(deckId: string, userId: string) {
     return this.db
       .select()

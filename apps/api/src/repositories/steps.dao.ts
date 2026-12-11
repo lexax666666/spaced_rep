@@ -31,7 +31,7 @@ export interface SyncStepInput extends StepContent {
 }
 
 // Positions are 1-based.
-const positionForIndex = (index: number): number => index + 1;
+export const positionForIndex = (index: number): number => index + 1;
 
 @Injectable()
 export class StepsDao {

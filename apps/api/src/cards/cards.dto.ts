@@ -14,7 +14,20 @@ export const updateCardSchema = z.object({
   steps: stepsSchema,
 });
 
+export const MAX_CARDS_PER_BATCH = 100;
+
+export const createCardsBatchSchema = z.object({
+  // Each card needs at least one step: a batch is for cards with content.
+  cards: z
+    .array(z.object({ steps: stepsSchema.min(1) }), 'must be an array')
+    .min(1)
+    .max(MAX_CARDS_PER_BATCH),
+  // Run every check a save would, and save nothing.
+  dryRun: z.boolean().default(false),
+});
+
 // What clients send. Parsing fills in defaults, so the input types are looser.
 export type CreateCardDto = z.input<typeof createCardSchema>;
 export type UpdateCardDto = z.input<typeof updateCardSchema>;
+export type CreateCardsBatchDto = z.input<typeof createCardsBatchSchema>;
 export type StepDto = CreateCardDto extends { steps?: (infer S)[] } ? S : never;
