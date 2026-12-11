@@ -6,6 +6,9 @@
 /** The ui:// resource that shows a deck's cards. The list_cards tool points at it. */
 export const CARDS_VIEW_URI = 'ui://spaced-rep/cards';
 
+/** The ui:// resource of the inner frame trial. Throwaway: not for merging. */
+export const SPIKE_VIEW_URI = 'ui://spaced-rep/spike';
+
 /** The MIME type an MCP Apps host expects for a view (ext-apps' RESOURCE_MIME_TYPE). */
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
 

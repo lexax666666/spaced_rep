@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Spaced Rep inner frame trial</title>
+    <style>
+      body { margin: 0; padding: 12px; font: 14px system-ui, sans-serif; }
+      h1 { margin: 0 0 8px; font-size: 16px; }
+      table { border-collapse: collapse; width: 100%; }
+      td { padding: 4px 8px; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); vertical-align: top; }
+      td:first-child { width: 55%; }
+      .yes { color: #1f7a4d; font-weight: 600; }
+      .no { color: #b3261e; font-weight: 600; }
+      iframe { width: 100%; height: 60px; border: 1px dashed currentColor; margin-top: 10px; }
+      pre { white-space: pre-wrap; margin: 10px 0 0; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>Inner frame trial</h1>
+    <table><tbody id="rows"></tbody></table>
+    <div id="frame"></div>
+    <pre id="summary"></pre>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
