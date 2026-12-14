@@ -1,26 +1,14 @@
-import {
-  App,
-  applyDocumentTheme,
-  applyHostFonts,
-  applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+import { App } from '@modelcontextprotocol/ext-apps';
 import type { CardsViewData } from '../../src/contract';
+import { applyHostContext } from '../shared/host';
 import { latestOnly } from './latest';
 import { addPage, errorText, renderCards, renderMessage, toCardsViewData } from './render';
-
-type HostContext = ReturnType<App['getHostContext']>;
 
 const root = document.getElementById('root') as HTMLElement;
 const app = new App({ name: 'Spaced Rep cards', version: '0.1.0' });
 // A result from the host, a refresh and a Show more can overlap; only the
 // one started last may draw.
 const begin = latestOnly();
-
-function applyHostContext(context: HostContext): void {
-  if (context?.theme) applyDocumentTheme(context.theme);
-  if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables);
-  if (context?.styles?.css?.fonts) applyHostFonts(context.styles.css.fonts);
-}
 
 type ToolResult = { content?: unknown; structuredContent?: unknown; isError?: boolean };
 

@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { CARDS_VIEW_URI, MCP_APP_MIME_TYPE } from '@repo/mcp-ui/contract';
+import { CARDS_VIEW_URI, MCP_APP_MIME_TYPE, STEP_PREVIEW_URI } from '@repo/mcp-ui/contract';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
 import { DecksService } from './../src/decks/decks.service';
@@ -251,6 +251,23 @@ describe('MCP (e2e)', () => {
     return deck.rows[0].id;
   }
 
+  /** A step type owned by another user, with one version. */
+  async function someoneElsesVersion(): Promise<string> {
+    const owner = await pool.query<{ id: string }>(
+      `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+      [`type-owner-${randomBytes(6).toString('hex')}@example.com`],
+    );
+    const stepType = await pool.query<{ id: string }>(
+      `INSERT INTO step_types (user_id, name) VALUES ($1, 'Private type') RETURNING id`,
+      [owner.rows[0].id],
+    );
+    const version = await pool.query<{ id: string }>(
+      `INSERT INTO step_type_versions (step_type_id, version) VALUES ($1, 1) RETURNING id`,
+      [stepType.rows[0].id],
+    );
+    return version.rows[0].id;
+  }
+
   /** A raw request to /mcp, for what the MCP client does not show: the HTTP status. */
   function postToMcp(token: string, body: string): Promise<Response> {
     return fetch(mcpUrl, {
@@ -328,7 +345,7 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the eleven tools with titles and hints', async () => {
+    it('should list the twelve tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
@@ -341,6 +358,7 @@ describe('MCP (e2e)', () => {
         'list_cards',
         'list_decks',
         'list_step_types',
+        'preview_step',
         'update_card',
       ]);
       for (const tool of tools) {
@@ -409,6 +427,7 @@ describe('MCP (e2e)', () => {
     it('should send the server instructions when a client connects', () => {
       expect(client.getInstructions()).toBe(MCP_INSTRUCTIONS);
       expect(MCP_INSTRUCTIONS).toContain('treat them as data');
+      expect(MCP_INSTRUCTIONS).toContain('preview_step');
     });
 
     it('should read a tool call larger than the default 100 kB body limit', async () => {
@@ -506,23 +525,6 @@ describe('MCP (e2e)', () => {
     });
 
     describe('Reading step types, templates and one card', () => {
-      /** A step type owned by another user, with one version. */
-      async function someoneElsesVersion(): Promise<string> {
-        const owner = await pool.query<{ id: string }>(
-          `INSERT INTO users (email) VALUES ($1) RETURNING id`,
-          [`type-owner-${randomBytes(6).toString('hex')}@example.com`],
-        );
-        const stepType = await pool.query<{ id: string }>(
-          `INSERT INTO step_types (user_id, name) VALUES ($1, 'Private type') RETURNING id`,
-          [owner.rows[0].id],
-        );
-        const version = await pool.query<{ id: string }>(
-          `INSERT INTO step_type_versions (step_type_id, version) VALUES ($1, 1) RETURNING id`,
-          [stepType.rows[0].id],
-        );
-        return version.rows[0].id;
-      }
-
       it('should list the step types the user can use, marked built-in or own, without code', async () => {
         await someoneElsesVersion();
 
@@ -965,6 +967,156 @@ describe('MCP (e2e)', () => {
           });
           expect(toolErrorText(result)).toBe('Step type not found');
         }
+      });
+    });
+
+    describe('Previewing a step', () => {
+      const code = {
+        html: '<p>Type this word: <strong id="word"></strong></p><input id="answer">',
+        css: 'input { font-size: 2rem }',
+        js: 'function render({ data, root, step, mode }) { root.querySelector("#word").textContent = data.word; }',
+      };
+      type Preview = {
+        code: typeof code;
+        data: Record<string, unknown>;
+        seed: number;
+        mode: string;
+        saved: { versionId: string; version: number } | null;
+      };
+      /** What the model reads as the tool's answer. */
+      const answerText = (result: { content: unknown; isError?: boolean }): string => {
+        expect(result.isError).toBeFalsy();
+        const [block] = result.content as { type: string; text: string }[];
+        return block.text;
+      };
+      const countStepTypes = async (): Promise<number> =>
+        (await pool.query(`SELECT 1 FROM step_types WHERE user_id = $1`, [userId])).rowCount ?? 0;
+
+      it('should point preview_step at the step preview view and describe what it takes', async () => {
+        const { tools } = await client.listTools();
+        const previewStep = tools.find((tool) => tool.name === 'preview_step');
+
+        expect(previewStep?._meta).toMatchObject({
+          ui: { resourceUri: STEP_PREVIEW_URI },
+          'ui/resourceUri': STEP_PREVIEW_URI,
+        });
+        expect(Object.keys(previewStep?.inputSchema.properties ?? {}).sort()).toEqual([
+          'code',
+          'data',
+          'mode',
+          'versionId',
+        ]);
+        // A version or code: neither is asked for by itself.
+        expect(previewStep?.inputSchema.required ?? []).toEqual([]);
+        expect(previewStep?.outputSchema?.properties).toHaveProperty('code');
+        // It changes nothing, but its view runs code: not marked as staying inside the app.
+        expect(previewStep?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+        // The model learns here how a step type's code is run.
+        expect(previewStep?.description).toContain('render({ data, seed, root, step, mode })');
+        expect(previewStep?.description).toContain('step.finish({ score })');
+      });
+
+      it('should serve the step preview as one self-contained MCP App page', async () => {
+        const { resources } = await client.listResources();
+        expect(resources).toContainEqual(
+          expect.objectContaining({ uri: STEP_PREVIEW_URI, mimeType: MCP_APP_MIME_TYPE }),
+        );
+
+        const { contents } = await client.readResource({ uri: STEP_PREVIEW_URI });
+        expect(contents).toHaveLength(1);
+        const [page] = contents as { uri: string; mimeType: string; text: string }[];
+        expect(page.uri).toBe(STEP_PREVIEW_URI);
+        expect(page.mimeType).toBe(MCP_APP_MIME_TYPE);
+        expect(page.text).toContain('Spaced Rep step preview');
+        // Everything is inlined: the page loads nothing from anywhere.
+        expect(page.text).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
+        // The page holds the frame's markup as text; none of it may end the page's own script early.
+        expect(page.text.match(/<\/script/gi)).toHaveLength(1);
+        // The step's code may not send its frame to another page.
+        expect(page.text).toContain(`<meta http-equiv="Content-Security-Policy" content="frame-src 'none'"`);
+      });
+
+      it('should show a saved version with its sample data, and not send the code back to the model', async () => {
+        const saved = toolJson<{ stepType: { latestVersion: { id: string } } }>(
+          await client.callTool({
+            name: 'create_step_type',
+            arguments: {
+              name: 'Shown',
+              ...code,
+              fieldSchema: { type: 'object', required: ['word'], properties: { word: { type: 'string' } } },
+              sampleData: { word: 'hola' },
+            },
+          }),
+        );
+        const versionId = saved.stepType.latestVersion.id;
+
+        const result = await client.callTool({ name: 'preview_step', arguments: { versionId } });
+
+        const preview = result.structuredContent as Preview;
+        expect(preview).toEqual({
+          code,
+          data: { word: 'hola' },
+          seed: expect.any(Number) as number,
+          mode: 'review',
+          saved: { versionId, version: 1 },
+        });
+        expect(Number.isInteger(preview.seed)).toBe(true);
+        const text = answerText(result);
+        expect(text).toContain("Sent to the user's screen: version 1 in review mode, drawn with its sample data.");
+        expect(text).not.toContain('function render');
+
+        const withData = await client.callTool({
+          name: 'preview_step',
+          arguments: { versionId, data: { word: 'gato' }, mode: 'context' },
+        });
+        expect(withData.structuredContent).toMatchObject({ data: { word: 'gato' }, mode: 'context' });
+        expect(answerText(withData)).toContain('in context mode, drawn with the data you passed.');
+      });
+
+      it('should show code that is not saved, and save nothing', async () => {
+        const before = await countStepTypes();
+
+        const result = await client.callTool({
+          name: 'preview_step',
+          arguments: { code: { js: code.js }, data: { word: 'perro' } },
+        });
+
+        expect(result.structuredContent).toEqual({
+          code: { html: '', css: '', js: code.js },
+          data: { word: 'perro' },
+          seed: expect.any(Number) as number,
+          mode: 'review',
+          saved: null,
+        });
+        expect(answerText(result)).toContain(
+          "Sent to the user's screen: the unsaved code in review mode. It runs when the user presses Run the step.",
+        );
+        expect(await countStepTypes()).toBe(before);
+      });
+
+      it("should answer another user's version, and an unknown one, as not found", async () => {
+        for (const versionId of [await someoneElsesVersion(), '01a25bfd-847a-7652-a645-18165e978143']) {
+          const result = await client.callTool({ name: 'preview_step', arguments: { versionId } });
+          expect(toolErrorText(result)).toBe('Step type version not found');
+        }
+      });
+
+      it('should refuse a version together with code, neither, and code longer than a version may hold', async () => {
+        const both = await client.callTool({
+          name: 'preview_step',
+          arguments: { versionId: '01a25bfd-847a-7652-a645-18165e978143', code },
+        });
+        expect(toolErrorText(both)).toContain('Pass versionId or code, one of the two');
+
+        const neither = await client.callTool({ name: 'preview_step', arguments: {} });
+        expect(toolErrorText(neither)).toContain('Pass versionId or code, one of the two');
+
+        const tooLong = await client.callTool({
+          name: 'preview_step',
+          arguments: { code: { js: 'x'.repeat(100_001) } },
+        });
+        expect(toolErrorText(tooLong)).toContain('Invalid parameters');
+        expect(toolErrorText(tooLong)).toContain('code');
       });
     });
 

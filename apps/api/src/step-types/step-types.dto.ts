@@ -39,13 +39,24 @@ const jsonObject = z
     `must be at most ${MAX_STEP_TYPE_JSON_LENGTH} characters as JSON`,
   );
 
-// What one version of a step type holds.
-const versionFields = {
+// The code of one version.
+const codeFields = {
   html: code.default('').describe('Markup placed inside the step before render runs'),
   css: code.default('').describe('Styles for the step'),
   js: code
     .refine((value) => value.trim() !== '', 'must not be empty')
     .describe('Must define render({ data, seed, root, step, mode })'),
+};
+
+/** A version's code on its own, under the limits a saved version has. */
+export const stepCodeSchema = z.object(codeFields);
+
+/** A step's data, or a version's sample data: a JSON object of a bounded size. */
+export const stepDataSchema = jsonObject;
+
+// What one version of a step type holds.
+const versionFields = {
+  ...codeFields,
   fieldSchema: jsonObject.describe(
     "A JSON Schema for a step's data: which fields a card author fills in",
   ),

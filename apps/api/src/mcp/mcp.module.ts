@@ -14,6 +14,7 @@ import {
 import { CardsViewResource } from './cards-view.resource';
 import { allowsBetterAuthSignUp, resolvePublicUrl } from './public-url';
 import { SignInPagesController } from './sign-in-pages.controller';
+import { StepPreviewResource } from './step-preview.resource';
 import { CardToolsController } from './tools/card-tools.controller';
 import { DeckToolsController } from './tools/deck-tools.controller';
 import { StepTypeToolsController } from './tools/step-type-tools.controller';
@@ -53,6 +54,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
     CardToolsController,
     StepTypeToolsController,
     CardsViewResource,
+    StepPreviewResource,
     SignInPagesController,
   ],
   exports: [BETTER_AUTH, PUBLIC_URL],
