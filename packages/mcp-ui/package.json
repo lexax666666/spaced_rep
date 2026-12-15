@@ -26,7 +26,7 @@
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@repo/eslint-config": "workspace:*",
     "@repo/typescript-config": "workspace:*",
-    "@types/node": "22.19.3",
+    "@types/node": "26.6.12",
     "eslint": "10.15.0",
     "globals": "17.14.0",
     "happy-dom": "21.0.4",
