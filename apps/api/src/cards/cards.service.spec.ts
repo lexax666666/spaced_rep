@@ -1,10 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { CardsService } from './cards.service';
 import { CardsDao } from '../repositories/cards.dao';
 import { StepsDao } from '../repositories/steps.dao';
 import { CardTemplatesDao } from '../repositories/card-templates.dao';
 import { DecksDao } from '../repositories/decks.dao';
+import { IdempotencyKeysDao } from '../repositories/idempotency-keys.dao';
 import { StepTypesDao } from '../repositories/step-types.dao';
 import { DRIZZLE_DB } from '../db/database.module';
 import {
@@ -22,6 +27,7 @@ import {
   reviewLogs,
 } from '@repo/db';
 import { and, eq, isNull } from 'drizzle-orm';
+import { MAX_CARDS_PER_BATCH } from './cards.dto';
 
 describe('CardsService', () => {
   let service: CardsService;
@@ -72,6 +78,7 @@ describe('CardsService', () => {
         CardTemplatesDao,
         StepTypesDao,
         DecksDao,
+        IdempotencyKeysDao,
         { provide: DRIZZLE_DB, useValue: db },
       ],
     }).compile();
@@ -229,6 +236,301 @@ describe('CardsService', () => {
       await expect(
         service.findPage(other.id, testDeckId, { limit: 2 }),
       ).rejects.toThrow(new NotFoundException('Deck not found'));
+    });
+  });
+
+  describe('createMany', () => {
+    const MISSING_VERSION = '00000000-0000-7000-8000-000000000000';
+
+    const flashcards = (count: number, stepTypeVersionId = versionId) =>
+      Array.from({ length: count }, (_, index) => ({
+        steps: [
+          {
+            stepTypeVersionId,
+            label: 'Flashcard',
+            data: { front: `front ${index + 1}`, back: `back ${index + 1}` },
+          },
+        ],
+      }));
+
+    const cardCount = async (): Promise<number> =>
+      (await db.select().from(cards).where(eq(cards.deckId, testDeckId))).length;
+
+    it('should save every card with its steps and return their ids in order', async () => {
+      const result = await service.createMany(testUserId, testDeckId, {
+        cards: flashcards(3),
+      });
+
+      expect(result).toEqual({
+        dryRun: false,
+        cards: 3,
+        cardIds: [expect.any(String), expect.any(String), expect.any(String)],
+      });
+      const second = await service.findOne(testUserId, testDeckId, result.cardIds[1]);
+      expect(second.steps.map((step) => step.data)).toEqual([
+        { front: 'front 2', back: 'back 2' },
+      ]);
+    });
+
+    it('should list a batch in the order it was sent', async () => {
+      const result = await service.createMany(testUserId, testDeckId, {
+        cards: flashcards(5),
+      });
+
+      const page = await service.findPage(testUserId, testDeckId, { limit: 10 });
+
+      expect(page.cards.map((card) => card.id)).toEqual(result.cardIds);
+      expect(
+        page.cards.map((card) => (card.steps[0].data as { front: string }).front),
+      ).toEqual(['front 1', 'front 2', 'front 3', 'front 4', 'front 5']);
+    });
+
+    it('should save the largest batch and refuse one card more', async () => {
+      const full = await service.createMany(testUserId, testDeckId, {
+        cards: flashcards(MAX_CARDS_PER_BATCH),
+      });
+      expect(full.cards).toBe(MAX_CARDS_PER_BATCH);
+
+      await expect(
+        service.createMany(testUserId, testDeckId, {
+          cards: flashcards(MAX_CARDS_PER_BATCH + 1),
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(await cardCount()).toBe(MAX_CARDS_PER_BATCH);
+    });
+
+    it('should save nothing when one card is wrong, and say which', async () => {
+      const batch = flashcards(5);
+      batch[3] = flashcards(1, MISSING_VERSION)[0];
+
+      await expect(
+        service.createMany(testUserId, testDeckId, { cards: batch }),
+      ).rejects.toThrow(
+        new NotFoundException('cards[3].steps[0]: step type version not found'),
+      );
+      expect(await cardCount()).toBe(0);
+    });
+
+    it('should refuse an empty batch, a card with no steps, and a step with an id', async () => {
+      await expect(
+        service.createMany(testUserId, testDeckId, { cards: [] }),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.createMany(testUserId, testDeckId, { cards: [{ steps: [] }] }),
+      ).rejects.toThrow(BadRequestException);
+
+      const withId = flashcards(1);
+      Object.assign(withId[0].steps[0], { id: MISSING_VERSION });
+      await expect(
+        service.createMany(testUserId, testDeckId, { cards: withId }),
+      ).rejects.toThrow('cards[0].steps[0]: must not carry an id on create');
+      expect(await cardCount()).toBe(0);
+    });
+
+    it("should throw NotFoundException for another user's deck", async () => {
+      const [other] = await db
+        .insert(users)
+        .values({ email: 'other-batch@example.com' })
+        .returning();
+
+      await expect(
+        service.createMany(other.id, testDeckId, { cards: flashcards(1) }),
+      ).rejects.toThrow(new NotFoundException('Deck not found'));
+    });
+
+    describe('dry run', () => {
+      it('should check everything and save nothing', async () => {
+        const result = await service.createMany(testUserId, testDeckId, {
+          cards: flashcards(4),
+          dryRun: true,
+        });
+
+        expect(result).toEqual({ dryRun: true, cards: 4, cardIds: [] });
+        expect(await cardCount()).toBe(0);
+      });
+
+      it('should report the same problems a save would', async () => {
+        await expect(
+          service.createMany(testUserId, testDeckId, {
+            cards: flashcards(1, MISSING_VERSION),
+            dryRun: true,
+          }),
+        ).rejects.toThrow('cards[0].steps[0]: step type version not found');
+      });
+
+      it('should not use up an idempotency key', async () => {
+        await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(1), dryRun: true },
+          'key-1',
+        );
+
+        const result = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(1) },
+          'key-1',
+        );
+
+        expect(result.cards).toBe(1);
+        expect(await cardCount()).toBe(1);
+      });
+    });
+
+    describe('idempotency key', () => {
+      it('should save once and answer a retry with the first result', async () => {
+        const first = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(2) },
+          'key-1',
+        );
+        const retry = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(2) },
+          'key-1',
+        );
+
+        expect(retry).toEqual(first);
+        expect(await cardCount()).toBe(2);
+      });
+
+      it('should treat the same cards with their fields in another order as the same request', async () => {
+        const first = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(1) },
+          'key-1',
+        );
+        const reordered = [
+          {
+            steps: [
+              {
+                data: { back: 'back 1', front: 'front 1' },
+                label: 'Flashcard',
+                stepTypeVersionId: versionId,
+              },
+            ],
+          },
+        ];
+
+        const retry = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: reordered },
+          'key-1',
+        );
+
+        expect(retry).toEqual(first);
+      });
+
+      it('should refuse the same key with different cards', async () => {
+        await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(2) },
+          'key-1',
+        );
+
+        await expect(
+          service.createMany(
+            testUserId,
+            testDeckId,
+            { cards: flashcards(3) },
+            'key-1',
+          ),
+        ).rejects.toThrow(ConflictException);
+        expect(await cardCount()).toBe(2);
+      });
+
+      it('should let a key be used again after a save that failed', async () => {
+        await expect(
+          service.createMany(
+            testUserId,
+            testDeckId,
+            { cards: flashcards(1, MISSING_VERSION) },
+            'key-1',
+          ),
+        ).rejects.toThrow(NotFoundException);
+
+        const result = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(1) },
+          'key-1',
+        );
+
+        expect(result.cards).toBe(1);
+      });
+
+      it('should save once when the same request arrives twice at the same time', async () => {
+        const [first, second] = await Promise.all([
+          service.createMany(testUserId, testDeckId, { cards: flashcards(2) }, 'key-1'),
+          service.createMany(testUserId, testDeckId, { cards: flashcards(2) }, 'key-1'),
+        ]);
+
+        expect(second).toEqual(first);
+        expect(await cardCount()).toBe(2);
+      });
+
+      it('should refuse a key that is empty, too long or not storable, also on a dry run', async () => {
+        for (const key of ['', 'k'.repeat(201), 'a\u0000b']) {
+          for (const dryRun of [false, true]) {
+            await expect(
+              service.createMany(
+                testUserId,
+                testDeckId,
+                { cards: flashcards(1), dryRun },
+                key,
+              ),
+            ).rejects.toThrow(BadRequestException);
+          }
+        }
+        expect(await cardCount()).toBe(0);
+      });
+
+      it('should answer a retry with the first result after the deck was deleted', async () => {
+        const first = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(2) },
+          'key-1',
+        );
+        await db
+          .update(decks)
+          .set({ deletedAt: new Date() })
+          .where(eq(decks.id, testDeckId));
+
+        const retry = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(2) },
+          'key-1',
+        );
+
+        expect(retry).toEqual(first);
+      });
+
+      it('should treat ids written in capitals as the same request', async () => {
+        const first = await service.createMany(
+          testUserId,
+          testDeckId,
+          { cards: flashcards(1) },
+          'key-1',
+        );
+
+        const retry = await service.createMany(
+          testUserId,
+          testDeckId.toUpperCase(),
+          { cards: flashcards(1, versionId.toUpperCase()) },
+          'key-1',
+        );
+
+        expect(retry).toEqual(first);
+        expect(await cardCount()).toBe(1);
+      });
     });
   });
 
@@ -596,6 +898,85 @@ describe('CardsService', () => {
       ).rejects.toThrow(BadRequestException);
 
       expect(await service.findAll(testUserId, testDeckId)).toEqual([]);
+    });
+  });
+
+  describe('update - steps named for removal', () => {
+    const step = (label: string, id?: string) => ({
+      ...(id ? { id } : {}),
+      stepTypeVersionId: versionId,
+      label,
+      data: {},
+    });
+
+    const createTwoStepCard = () =>
+      service.create(testUserId, testDeckId, {
+        steps: [step('First'), step('Second')],
+      });
+
+    const labelsOf = async (cardId: string): Promise<string[]> =>
+      (await service.findOne(testUserId, testDeckId, cardId)).steps.map(
+        (item) => item.label,
+      );
+
+    it('should refuse to drop a step that was left out but not named', async () => {
+      const created = await createTwoStepCard();
+      const [first, second] = created.steps;
+
+      await expect(
+        service.update(
+          testUserId,
+          testDeckId,
+          created.id,
+          { steps: [step('First', first.id)] },
+          { removeStepIds: [] },
+        ),
+      ).rejects.toThrow(
+        `Step ${second.id} is not in steps. Send it with its id to keep it, or name it in removeStepIds to delete it`,
+      );
+      expect(await labelsOf(created.id)).toEqual(['First', 'Second']);
+    });
+
+    it('should drop a step that was left out and named', async () => {
+      const created = await createTwoStepCard();
+      const [first, second] = created.steps;
+
+      const result = await service.update(
+        testUserId,
+        testDeckId,
+        created.id,
+        { steps: [step('First', first.id), step('Third')] },
+        { removeStepIds: [second.id.toUpperCase()] },
+      );
+
+      expect(result.steps.map((item) => item.label)).toEqual(['First', 'Third']);
+    });
+
+    it('should refuse a named step that is kept, or is not a step of the card', async () => {
+      const created = await createTwoStepCard();
+      const [first, second] = created.steps;
+      const keepBoth = { steps: [step('First', first.id), step('Second', second.id)] };
+
+      for (const named of [first.id, '00000000-0000-7000-8000-000000000000']) {
+        await expect(
+          service.update(testUserId, testDeckId, created.id, keepBoth, {
+            removeStepIds: [named],
+          }),
+        ).rejects.toThrow(
+          `removeStepIds names ${named}, which is not a step this change leaves out`,
+        );
+      }
+      expect(await labelsOf(created.id)).toEqual(['First', 'Second']);
+    });
+
+    it('should drop steps left out when no list is asked for, as the REST route does', async () => {
+      const created = await createTwoStepCard();
+
+      const result = await service.update(testUserId, testDeckId, created.id, {
+        steps: [step('First', created.steps[0].id)],
+      });
+
+      expect(result.steps.map((item) => item.label)).toEqual(['First']);
     });
   });
 

@@ -1,30 +1,63 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { DRIZZLE_DB } from '../db/database.module';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { InferSelectModel } from 'drizzle-orm';
-import { cards, decks } from '@repo/db';
+import { MAX_IDEMPOTENCY_KEY_LENGTH, cards, decks } from '@repo/db';
 import { CardsDao, CardsPageRequest } from '../repositories/cards.dao';
-import { Step, StepsDao } from '../repositories/steps.dao';
+import {
+  Step,
+  StepsDao,
+  SyncStepInput,
+  positionForIndex,
+} from '../repositories/steps.dao';
 import { DecksDao } from '../repositories/decks.dao';
 import { CardTemplatesDao } from '../repositories/card-templates.dao';
 import { StepTypesDao } from '../repositories/step-types.dao';
+import { IdempotencyKeysDao } from '../repositories/idempotency-keys.dao';
 import {
   CreateCardDto,
+  CreateCardsBatchDto,
   UpdateCardDto,
   createCardSchema,
+  createCardsBatchSchema,
   updateCardSchema,
 } from './cards.dto';
+import { isUniqueViolation } from '../common/db-errors';
 import { toPage } from '../common/pagination';
-import { parseWith } from '../common/validation';
+import { stableJson } from '../common/stable-json';
+import { parseWith, text } from '../common/validation';
+import { z } from 'zod';
 
 type Card = InferSelectModel<typeof cards>;
 type Deck = InferSelectModel<typeof decks>;
 export type CardWithSteps = Card & { steps: Step[] };
+
+/** What saving a batch of cards answers, and what a retry is answered with. */
+export interface CreateCardsResult {
+  /** True when the batch was only checked. */
+  dryRun: boolean;
+  /** How many cards were saved, or would be. */
+  cards: number;
+  /**
+   * The new cards' ids, in the order they were sent. Empty for a dry run.
+   * A retry gets the ids the first save made, also if a card was deleted since.
+   */
+  cardIds: string[];
+}
+
+// A key is the client's own text: bounded, and storable in Postgres.
+const idempotencyKeySchema = z.object({
+  idempotencyKey: text(MAX_IDEMPOTENCY_KEY_LENGTH).min(1),
+});
+
+type BatchCard = { steps: { id?: string; stepTypeVersionId: string }[] };
 
 export interface CardsPage {
   deck: Deck;
@@ -43,6 +76,7 @@ export class CardsService {
     private readonly decksDao: DecksDao,
     private readonly cardTemplatesDao: CardTemplatesDao,
     private readonly stepTypesDao: StepTypesDao,
+    private readonly idempotencyKeysDao: IdempotencyKeysDao,
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
   ) {}
 
@@ -92,6 +126,169 @@ export class CardsService {
 
       return { ...card, steps: cardSteps };
     });
+  }
+
+  /**
+   * Saves 1 to 100 cards in one transaction: all of them or none. With
+   * `dryRun` it runs the same checks and saves nothing.
+   *
+   * A save sent with an idempotency key is recorded under it, so sending the
+   * same request again with the same key answers with the first result and
+   * saves nothing more. The same key with a different request is a 409.
+   */
+  async createMany(
+    userId: string,
+    deckId: string,
+    dto: CreateCardsBatchDto | undefined,
+    idempotencyKey?: string,
+  ): Promise<CreateCardsResult> {
+    const input = parseWith(createCardsBatchSchema, dto);
+    this.assertNoStepIds(input.cards);
+    const key =
+      idempotencyKey === undefined
+        ? undefined
+        : {
+            userId,
+            key: parseWith(idempotencyKeySchema, { idempotencyKey })
+              .idempotencyKey,
+            requestHash: hashRequest(deckId, input.cards),
+          };
+
+    // A retry is answered before the deck is looked at: the first save
+    // happened, whatever became of the deck since.
+    const earlier = key && !input.dryRun ? await this.earlierAnswer(key) : null;
+    if (earlier) {
+      return earlier;
+    }
+
+    const deck = await this.decksDao.getDeckForUser(userId, deckId);
+    if (!deck) {
+      throw new NotFoundException('Deck not found');
+    }
+
+    if (input.dryRun) {
+      await this.assertBatchVersionsUsable(userId, input.cards, this.db);
+      return { dryRun: true, cards: input.cards.length, cardIds: [] };
+    }
+
+    try {
+      return await this.saveBatch(userId, deckId, input.cards, key);
+    } catch (error) {
+      // The key's unique index is the only one a new card's save can break:
+      // the same key was recorded by a request that ran at the same time, and
+      // this one's cards were rolled back with its transaction. Any other
+      // error finds no recorded answer and is thrown on.
+      const winner =
+        key && isUniqueViolation(error) ? await this.earlierAnswer(key) : null;
+      if (winner) {
+        return winner;
+      }
+      throw error;
+    }
+  }
+
+  private async saveBatch(
+    userId: string,
+    deckId: string,
+    cardInputs: { steps: SyncStepInput[] }[],
+    key?: { userId: string; key: string; requestHash: string },
+  ): Promise<CreateCardsResult> {
+    return this.db.transaction(async (tx) => {
+      // Hold the deck so it cannot be deleted between the check and the inserts.
+      const liveDeck = await this.decksDao.getDeckForUserForShare(
+        userId,
+        deckId,
+        tx,
+      );
+      if (!liveDeck) {
+        throw new NotFoundException('Deck not found');
+      }
+      await this.assertBatchVersionsUsable(userId, cardInputs, tx);
+
+      // Two statements for the whole batch, so the deck is held briefly. The
+      // first card sent takes the largest id, which the card list shows
+      // first: a batch reads in the order it was sent.
+      const cardIds = await this.cardsDao.insertCards(
+        { userId, deckId, templateId: null },
+        cardInputs.length,
+        tx,
+      );
+      await this.stepsDao.insertSteps(
+        cardInputs.flatMap((cardInput, cardIndex) =>
+          cardInput.steps.map((step, stepIndex) => ({
+            stepTypeVersionId: step.stepTypeVersionId,
+            label: step.label,
+            data: step.data,
+            cardId: cardIds[cardIndex],
+            position: positionForIndex(stepIndex),
+          })),
+        ),
+        tx,
+      );
+
+      const result = { dryRun: false, cards: cardIds.length, cardIds };
+      if (key) {
+        // Last, and in this transaction: recorded only if the cards were saved.
+        await this.idempotencyKeysDao.insert({ ...key, response: result }, tx);
+      }
+      return result;
+    });
+  }
+
+  /** What an earlier save under this key answered, if there was one. */
+  private async earlierAnswer(key: {
+    userId: string;
+    key: string;
+    requestHash: string;
+  }): Promise<CreateCardsResult | null> {
+    const recorded = await this.idempotencyKeysDao.find(key.userId, key.key);
+    if (!recorded) {
+      return null;
+    }
+    if (recorded.requestHash !== key.requestHash) {
+      throw new ConflictException(
+        'This idempotency key was already used for a different request',
+      );
+    }
+    return recorded.response as unknown as CreateCardsResult;
+  }
+
+  /** A new card's steps are all new, so none may name an existing step. */
+  private assertNoStepIds(cardInputs: BatchCard[]): void {
+    cardInputs.forEach((card, cardIndex) =>
+      card.steps.forEach((step, stepIndex) => {
+        if (step.id) {
+          throw new BadRequestException(
+            `cards[${cardIndex}].steps[${stepIndex}]: must not carry an id on create`,
+          );
+        }
+      }),
+    );
+  }
+
+  /** Like assertStepTypeVersionsUsable, for a batch: names the first step that fails. */
+  private async assertBatchVersionsUsable(
+    userId: string,
+    cardInputs: BatchCard[],
+    db: NodePgDatabase,
+  ): Promise<void> {
+    const unusable = await this.unusableVersionIds(
+      userId,
+      cardInputs.flatMap((card) => card.steps),
+      db,
+    );
+    if (unusable.size === 0) {
+      return;
+    }
+    cardInputs.forEach((card, cardIndex) =>
+      card.steps.forEach((step, stepIndex) => {
+        if (unusable.has(step.stepTypeVersionId.toLowerCase())) {
+          throw new NotFoundException(
+            `cards[${cardIndex}].steps[${stepIndex}]: step type version not found`,
+          );
+        }
+      }),
+    );
   }
 
   async findAll(userId: string, deckId: string): Promise<CardWithSteps[]> {
@@ -156,11 +353,21 @@ export class CardsService {
     return { ...card, steps: cardSteps };
   }
 
+  /**
+   * Replaces a card's steps with the list sent: a step sent with its id is
+   * kept and changed, one without is added, and an existing step left out
+   * is deleted.
+   *
+   * With `removeStepIds`, a step is deleted only when it is named there, and
+   * leaving one out without naming it is refused. For callers that may drop
+   * a step by mistake, as an AI filling in a tool call can.
+   */
   async update(
     userId: string,
     deckId: string,
     cardId: string,
     dto: UpdateCardDto | undefined,
+    options: { removeStepIds?: string[] } = {},
   ): Promise<CardWithSteps> {
     const stepInputs = parseWith(updateCardSchema, dto).steps;
 
@@ -183,6 +390,10 @@ export class CardsService {
         throw new BadRequestException(
           `Step ${foreignStep.id} does not belong to this card`,
         );
+      }
+
+      if (options.removeStepIds) {
+        assertRemovalsNamed(existingIds, stepInputs, options.removeStepIds);
       }
 
       await this.assertStepTypeVersionsUsable(userId, stepInputs, tx);
@@ -227,16 +438,26 @@ export class CardsService {
     stepInputs: { stepTypeVersionId: string }[],
     tx: NodePgDatabase,
   ): Promise<void> {
+    const unusable = await this.unusableVersionIds(userId, stepInputs, tx);
+    if (unusable.size > 0) {
+      throw new NotFoundException('Step type version not found');
+    }
+  }
+
+  /** The version ids, in lower case, that these steps name and the user may not use. */
+  private async unusableVersionIds(
+    userId: string,
+    stepInputs: { stepTypeVersionId: string }[],
+    db: NodePgDatabase,
+  ): Promise<Set<string>> {
     // Postgres reads a UUID in either case, so compare them in one.
     const wanted = new Set(
       stepInputs.map((step) => step.stepTypeVersionId.toLowerCase()),
     );
     const usable = new Set(
-      await this.stepTypesDao.findUsableVersionIds(userId, [...wanted], tx),
+      await this.stepTypesDao.findUsableVersionIds(userId, [...wanted], db),
     );
-    if ([...wanted].some((id) => !usable.has(id))) {
-      throw new NotFoundException('Step type version not found');
-    }
+    return new Set([...wanted].filter((id) => !usable.has(id)));
   }
 
   private async resolveTemplateId(
@@ -256,5 +477,55 @@ export class CardsService {
     }
 
     return template.id;
+  }
+}
+
+/**
+ * One fingerprint for one request: the deck and the cards, whatever order
+ * their fields were written in and whatever case their ids were written in.
+ */
+function hashRequest(
+  deckId: string,
+  cardInputs: { steps: SyncStepInput[] }[],
+): string {
+  const cardsToHash = cardInputs.map((card) => ({
+    steps: card.steps.map((step) => ({
+      ...step,
+      stepTypeVersionId: step.stepTypeVersionId.toLowerCase(),
+    })),
+  }));
+  return createHash('sha256')
+    .update(stableJson({ deckId: deckId.toLowerCase(), cards: cardsToHash }))
+    .digest('hex');
+}
+
+/**
+ * Checks that the steps a change leaves out are exactly the ones named for
+ * removal. Ids are compared in lower case, as Postgres reads them.
+ */
+function assertRemovalsNamed(
+  existingIds: Set<string>,
+  stepInputs: { id?: string }[],
+  removeStepIds: string[],
+): void {
+  const kept = new Set(
+    stepInputs.flatMap((step) => (step.id ? [step.id.toLowerCase()] : [])),
+  );
+  const leftOut = [...existingIds].filter((id) => !kept.has(id));
+  const named = new Set(removeStepIds.map((id) => id.toLowerCase()));
+
+  const forgotten = leftOut.find((id) => !named.has(id));
+  if (forgotten) {
+    throw new BadRequestException(
+      `Step ${forgotten} is not in steps. Send it with its id to keep it, or name it in removeStepIds to delete it`,
+    );
+  }
+  const notLeftOut = removeStepIds.find(
+    (id) => !leftOut.includes(id.toLowerCase()),
+  );
+  if (notLeftOut) {
+    throw new BadRequestException(
+      `removeStepIds names ${notLeftOut}, which is not a step this change leaves out`,
+    );
   }
 }
