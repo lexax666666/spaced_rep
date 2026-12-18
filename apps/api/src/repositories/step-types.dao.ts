@@ -51,6 +51,12 @@ export interface InsertStepTypeVersionInput {
   permissions: StepTypeVersion['permissions'];
 }
 
+/** A version a user may build steps from, with the name of its step type. */
+export interface UsableVersion {
+  version: StepTypeVersion;
+  stepTypeName: string;
+}
+
 export interface StepTypeWithVersions extends StepType {
   /** Every version, newest first, without its code. */
   versions: StepTypeVersionSummary[];
@@ -257,5 +263,22 @@ export class StepTypesDao {
       .where(and(inArray(stepTypeVersions.id, versionIds), usableBy(userId)));
 
     return rows.map((row) => row.id);
+  }
+
+  /**
+   * Of the given version ids, the versions this user may build a step from,
+   * each with its code and the name of its step type.
+   */
+  async getUsableVersions(
+    userId: string,
+    versionIds: string[],
+  ): Promise<UsableVersion[]> {
+    if (versionIds.length === 0) return [];
+
+    return this.db
+      .select({ version: stepTypeVersions, stepTypeName: stepTypes.name })
+      .from(stepTypeVersions)
+      .innerJoin(stepTypes, eq(stepTypes.id, stepTypeVersions.stepTypeId))
+      .where(and(inArray(stepTypeVersions.id, versionIds), usableBy(userId)));
   }
 }

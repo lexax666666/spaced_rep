@@ -1,0 +1,125 @@
+@import '../shared/theme.css';
+@import '../shared/step-frame.css';
+
+/* On a narrow screen the buttons go under the title instead of squeezing it. */
+.head {
+  flex-wrap: wrap;
+}
+
+/* Start over, then the way through the cards. */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pill:disabled:hover {
+  background: transparent;
+}
+
+/* The card on screen: its steps one under the other, in the order they are asked. */
+.card-steps {
+  display: grid;
+  gap: 16px;
+}
+
+/* A step: which one it is and what draws it, then the step itself. */
+.step-name {
+  margin: 0;
+  font-size: var(--font-text-sm-size, 13px);
+  font-weight: var(--font-weight-semibold, 600);
+  overflow-wrap: anywhere;
+}
+
+.step-source {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: var(--font-text-xs-size, 12px);
+  overflow-wrap: anywhere;
+}
+
+/* What one step told the app. Empty until it says something. */
+.step-status {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+  overflow-wrap: anywhere;
+}
+
+.step-status:empty {
+  display: none;
+}
+
+.step-status.status-error {
+  color: var(--danger);
+}
+
+/* What stands in a card's place until the user agrees to run code that is not saved. */
+.gate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-right: 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+}
+
+.gate .frame-note {
+  flex: 1 1 16rem;
+}
+
+.gate .run {
+  margin: 0 0 14px 16px;
+}
+
+/* A draft's code, to read before agreeing to run it. Closed until asked for. */
+.draft-code {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: 0 16px 12px;
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+}
+
+.draft-code summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.draft-code summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.draft-part {
+  margin: 10px 0 4px;
+  font-size: var(--font-text-xs-size, 12px);
+  font-weight: var(--font-weight-semibold, 600);
+  letter-spacing: 0.04em;
+}
+
+.draft-code pre {
+  max-height: 14rem;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+  color: var(--text);
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The heading of a step can hold the keyboard after Run the cards. */
+.step-name:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

@@ -69,17 +69,21 @@ const versionFields = {
     .describe('App services the code may ask for'),
 };
 
+/**
+ * A step type's name, also before it is saved. NFKC folds look-alike forms
+ * into one, so "Ｔyping" is "Typing".
+ */
+export const stepTypeNameSchema = text(MAX_STEP_TYPE_NAME_LENGTH)
+  .normalize('NFKC')
+  .trim()
+  .min(1, 'must not be blank')
+  .refine(
+    (value) => !CONTROL_OR_INVISIBLE.test(value),
+    'must not contain control or invisible characters',
+  );
+
 export const createStepTypeSchema = z.object({
-  // NFKC folds look-alike forms into one, so "Ｔyping" is "Typing".
-  name: text(MAX_STEP_TYPE_NAME_LENGTH)
-    .normalize('NFKC')
-    .trim()
-    .min(1, 'must not be blank')
-    .refine(
-      (value) => !CONTROL_OR_INVISIBLE.test(value),
-      'must not contain control or invisible characters',
-    )
-    .describe('Used once per user, whatever its capitals'),
+  name: stepTypeNameSchema.describe('Used once per user, whatever its capitals'),
   description: text(MAX_STEP_TYPE_DESCRIPTION_LENGTH)
     .default('')
     .describe('What the step type is for'),

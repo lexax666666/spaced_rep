@@ -24,10 +24,16 @@ import {
   cards,
   cardTemplates,
   steps,
+  stepTypeVersions,
   reviewLogs,
 } from '@repo/db';
 import { and, eq, isNull } from 'drizzle-orm';
-import { MAX_CARDS_PER_BATCH } from './cards.dto';
+import {
+  MAX_CARDS_PER_BATCH,
+  MAX_PREVIEW_CODE_LENGTH,
+  MAX_PREVIEW_DRAFTS,
+  MAX_PREVIEW_SOURCES,
+} from './cards.dto';
 
 describe('CardsService', () => {
   let service: CardsService;
@@ -531,6 +537,350 @@ describe('CardsService', () => {
         expect(retry).toEqual(first);
         expect(await cardCount()).toBe(1);
       });
+    });
+  });
+
+  describe('previewMany', () => {
+    const MISSING_VERSION = '00000000-0000-7000-8000-000000000000';
+    const typing = {
+      name: 'Typing',
+      html: '<input>',
+      css: 'input { font-size: 2rem }',
+      js: 'function render() {}',
+    };
+
+    const flashcard = (index = 1, stepTypeVersionId = versionId) => ({
+      stepTypeVersionId,
+      label: 'Flashcard',
+      data: { front: `front ${index}`, back: `back ${index}` },
+    });
+    const typed = (word = 'hola', draft = 'Typing') => ({
+      draft,
+      label: 'Type it',
+      data: { word },
+    });
+
+    const cardCount = async (): Promise<number> =>
+      (await db.select().from(cards)).length;
+
+    it('should return the cards as they would be saved, and each version they name once, with its code', async () => {
+      await db
+        .update(stepTypeVersions)
+        .set({ html: '<p></p>', css: 'p {}', js: 'function render() {}' })
+        .where(eq(stepTypeVersions.id, versionId));
+
+      const preview = await service.previewMany(testUserId, {
+        cards: [
+          { steps: [flashcard(1), flashcard(2)] },
+          { steps: [flashcard(3), flashcard(4, otherVersionId)] },
+        ],
+      });
+
+      expect(preview.deck).toBeNull();
+      expect(preview.drafts).toEqual([]);
+      expect(preview.cards).toEqual([
+        { steps: [flashcard(1), flashcard(2)] },
+        { steps: [flashcard(3), flashcard(4, otherVersionId)] },
+      ]);
+      expect(
+        preview.versions.map((usable) => usable.stepTypeName).sort(),
+      ).toEqual(['CHESS', 'FLASH_CARD_GENERAL']);
+      expect(
+        preview.versions.find((usable) => usable.version.id === versionId)
+          ?.version,
+      ).toMatchObject({ version: 1, html: '<p></p>', css: 'p {}', js: 'function render() {}' });
+    });
+
+    it('should save nothing', async () => {
+      await service.previewMany(testUserId, {
+        deckId: testDeckId,
+        cards: [{ steps: [flashcard()] }],
+      });
+
+      expect(await cardCount()).toBe(0);
+    });
+
+    it("should take the largest batch create would, and refuse one card more", async () => {
+      const batch = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          steps: [flashcard(index)],
+        }));
+
+      const full = await service.previewMany(testUserId, {
+        cards: batch(MAX_CARDS_PER_BATCH),
+      });
+      expect(full.cards).toHaveLength(MAX_CARDS_PER_BATCH);
+
+      await expect(
+        service.previewMany(testUserId, { cards: batch(MAX_CARDS_PER_BATCH + 1) }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it.each([
+      ['no cards', { cards: [] }],
+      ['a card with no steps', { cards: [{ steps: [] }] }],
+      ['cards that are not a list', { cards: 'cards' }],
+      ['nothing at all', undefined],
+    ])('should refuse %s', async (_name, dto) => {
+      await expect(
+        service.previewMany(testUserId, dto as never),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should hold a step to the rules a save has, naming it', async () => {
+      await expect(
+        service.previewMany(testUserId, {
+          cards: [
+            { steps: [flashcard()] },
+            { steps: [flashcard(), { ...flashcard(), data: 'text' as never }] },
+          ],
+        }),
+      ).rejects.toThrow('cards[1].steps[1].data: must be a JSON object');
+    });
+
+    describe('the deck', () => {
+      it('should name the deck the cards are meant for', async () => {
+        const preview = await service.previewMany(testUserId, {
+          deckId: testDeckId,
+          cards: [{ steps: [flashcard()] }],
+        });
+
+        expect(preview.deck).toEqual({ id: testDeckId, name: 'Test Deck' });
+      });
+
+      it("should refuse a deck that is missing or another user's", async () => {
+        const [other] = await db
+          .insert(users)
+          .values({ email: 'other@example.com' })
+          .returning();
+        const [theirs] = await db
+          .insert(decks)
+          .values({
+            userId: other.id,
+            name: 'Theirs',
+            newCardsPerDay: 20,
+            reviewCardsPerDay: 100,
+          })
+          .returning();
+
+        for (const deckId of [MISSING_VERSION, theirs.id]) {
+          await expect(
+            service.previewMany(testUserId, {
+              deckId,
+              cards: [{ steps: [flashcard()] }],
+            }),
+          ).rejects.toThrow(new NotFoundException('Deck not found'));
+        }
+      });
+    });
+
+    describe('step type versions', () => {
+      it('should name the step whose version is missing', async () => {
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [
+              { steps: [flashcard()] },
+              { steps: [flashcard(), flashcard(2, MISSING_VERSION)] },
+            ],
+          }),
+        ).rejects.toThrow(
+          new NotFoundException(
+            'cards[1].steps[1]: step type version not found',
+          ),
+        );
+      });
+
+      it("should answer the same for another user's version", async () => {
+        const [other] = await db
+          .insert(users)
+          .values({ email: 'other@example.com' })
+          .returning();
+        const theirs = await insertStepTypeVersion(db, {
+          userId: other.id,
+          name: 'Theirs',
+        });
+
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [flashcard(1, theirs)] }],
+          }),
+        ).rejects.toThrow('cards[0].steps[0]: step type version not found');
+      });
+
+      it('should read a version id in capitals as the same version', async () => {
+        const preview = await service.previewMany(testUserId, {
+          cards: [
+            { steps: [flashcard(1), flashcard(2, versionId.toUpperCase())] },
+          ],
+        });
+
+        expect(preview.versions).toHaveLength(1);
+      });
+    });
+
+    describe('drafts', () => {
+      it('should take a step drawn by a draft: step type code that is not saved', async () => {
+        const preview = await service.previewMany(testUserId, {
+          cards: [{ steps: [typed(), flashcard()] }],
+          drafts: [typing],
+        });
+
+        expect(preview.drafts).toEqual([typing]);
+        expect(preview.cards[0].steps[0]).toEqual(typed());
+        expect(preview.versions).toHaveLength(1);
+      });
+
+      it('should leave out a draft no step uses, and say how many were left out', async () => {
+        const preview = await service.previewMany(testUserId, {
+          cards: [{ steps: [flashcard()] }],
+          drafts: [typing],
+        });
+
+        expect(preview.drafts).toEqual([]);
+        expect(preview.unusedDrafts).toBe(1);
+
+        const used = await service.previewMany(testUserId, {
+          cards: [{ steps: [typed()] }],
+          drafts: [typing],
+        });
+        expect(used.unusedDrafts).toBe(0);
+      });
+
+      it('should hold a draft\'s name to the rules a step type\'s name has', async () => {
+        const invisible = 'Typ\u200bing';
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [typed('hola', invisible)] }],
+            drafts: [{ ...typing, name: invisible }],
+          }),
+        ).rejects.toThrow(
+          'must not contain control or invisible characters',
+        );
+      });
+
+      it('should read look-alike forms of a name as one name, as a save does', async () => {
+        const preview = await service.previewMany(testUserId, {
+          cards: [{ steps: [typed('hola', '\uff34yping')] }],
+          drafts: [typing],
+        });
+
+        expect(preview.drafts).toEqual([typing]);
+        expect(preview.cards[0].steps[0].draft).toBe('Typing');
+      });
+
+      it('should name the step that asks for a draft that was not sent', async () => {
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [flashcard(), typed('hola', 'Cloze')] }],
+            drafts: [typing],
+          }),
+        ).rejects.toThrow(
+          new BadRequestException(
+            'cards[0].steps[1]: no draft is named "Cloze"',
+          ),
+        );
+      });
+
+      it('should refuse two drafts with one name', async () => {
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [typed()] }],
+            drafts: [typing, { ...typing, js: 'function render() { }' }],
+          }),
+        ).rejects.toThrow(
+          new BadRequestException('drafts[1]: another draft is named "Typing"'),
+        );
+      });
+
+      // Built in the test: the version's id exists only once it has started.
+      it.each([
+        ['a version and a draft', () => ({ ...flashcard(), draft: 'Typing' })],
+        ['neither', () => ({ label: 'Flashcard', data: {} })],
+      ])('should refuse a step with %s, naming it', async (_name, step) => {
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [step() as never] }],
+            drafts: [typing],
+          }),
+        ).rejects.toThrow(
+          'cards[0].steps[0]: must name stepTypeVersionId or draft, one of the two',
+        );
+      });
+
+      it('should refuse a draft with no js, and more drafts than a preview takes', async () => {
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [typed()] }],
+            drafts: [{ ...typing, js: '  ' }],
+          }),
+        ).rejects.toThrow('drafts[0].js: must not be empty');
+
+        const tooMany = Array.from(
+          { length: MAX_PREVIEW_DRAFTS + 1 },
+          (_, index) => ({ ...typing, name: `Typing ${index}` }),
+        );
+        await expect(
+          service.previewMany(testUserId, {
+            cards: [{ steps: [typed('hola', 'Typing 0')] }],
+            drafts: tooMany,
+          }),
+        ).rejects.toThrow(BadRequestException);
+      });
+    });
+
+    it('should refuse cards whose step types hold more code than a preview carries', async () => {
+      const part = 'x'.repeat(MAX_PREVIEW_CODE_LENGTH / 5);
+      const heavy = async (name: string): Promise<string> => {
+        const id = await insertStepTypeVersion(db, { userId: testUserId, name });
+        await db
+          .update(stepTypeVersions)
+          .set({ html: part, css: part, js: part })
+          .where(eq(stepTypeVersions.id, id));
+        return id;
+      };
+      const first = await heavy('Heavy 1');
+      const second = await heavy('Heavy 2');
+
+      // One of them fits.
+      const preview = await service.previewMany(testUserId, {
+        cards: [{ steps: [flashcard(1, first)] }],
+      });
+      expect(preview.versions).toHaveLength(1);
+
+      await expect(
+        service.previewMany(testUserId, {
+          cards: [{ steps: [flashcard(1, first), flashcard(2, second)] }],
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          `The step types these cards use hold ${(MAX_PREVIEW_CODE_LENGTH / 5) * 6} characters of code together, and a preview carries at most ${MAX_PREVIEW_CODE_LENGTH}. Preview fewer cards at a time`,
+        ),
+      );
+    });
+
+    it('should refuse cards drawn by more versions and drafts than a preview carries', async () => {
+      const versionIds = await Promise.all(
+        Array.from({ length: MAX_PREVIEW_SOURCES }, (_, index) =>
+          insertStepTypeVersion(db, { userId: testUserId, name: `Mine ${index}` }),
+        ),
+      );
+      const atTheLimit = versionIds.map((id, index) => flashcard(index, id));
+
+      const preview = await service.previewMany(testUserId, {
+        cards: [{ steps: atTheLimit }],
+      });
+      expect(preview.versions).toHaveLength(MAX_PREVIEW_SOURCES);
+
+      await expect(
+        service.previewMany(testUserId, {
+          cards: [{ steps: [...atTheLimit, typed()] }],
+          drafts: [typing],
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(
+          `These cards are drawn by ${MAX_PREVIEW_SOURCES + 1} step type versions and drafts, and a preview carries at most ${MAX_PREVIEW_SOURCES}. Preview fewer cards at a time`,
+        ),
+      );
     });
   });
 

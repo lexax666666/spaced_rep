@@ -19,3 +19,6 @@ export const CARDS_VIEW_HTML: string = readView('cards');
 
 /** The page preview_step shows. */
 export const STEP_PREVIEW_HTML: string = readView('step-preview');
+
+/** The page preview_cards shows. */
+export const CARDS_PREVIEW_HTML: string = readView('cards-preview');

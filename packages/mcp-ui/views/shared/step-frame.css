@@ -1,0 +1,66 @@
+/* What the views that draw steps share: the step's own space and what is said under it. */
+
+/* The colour of a failure. Light and dark values are set the way theme.css sets its own. */
+:root {
+  --own-danger: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --own-danger: #f08a82;
+  }
+}
+
+:root[data-theme='dark'] {
+  --own-danger: #f08a82;
+}
+
+:root {
+  --danger: var(--color-text-danger, var(--own-danger));
+}
+
+.caption {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+}
+
+/*
+ * The step's own space. The dashed line marks where this page ends and the
+ * step type's code begins: everything inside it is drawn by that code.
+ */
+.frame-box {
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* The frame's height is set by the view, from what the step says it needs. */
+.frame-box iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+}
+
+/* What stands in the step's space before code that is not saved has run. */
+.frame-note {
+  margin: 0;
+  padding: 18px 16px;
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+}
+
+/* What the step told the app: the part of a review that is ours, not the step's. */
+.status {
+  margin: 10px 0 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+  overflow-wrap: anywhere;
+}
+
+.status-error {
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
