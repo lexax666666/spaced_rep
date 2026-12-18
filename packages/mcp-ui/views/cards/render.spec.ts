@@ -1,5 +1,5 @@
 import type { CardsViewData } from '../../src/contract';
-import { addPage, errorText, renderCards, renderMessage, toCardsViewData } from './render';
+import { addPage, errorText, renderCards, toCardsViewData } from './render';
 
 const deck = { id: '01a25bfd-847a-7652-a645-18165e978143', name: 'Spanish' };
 const CURSOR = '01a25bfd-9f3c-7b1e-8d2a-5c6f7a8b9c0d';
@@ -234,16 +234,5 @@ describe('errorText', () => {
   it('should fall back to a general message', () => {
     expect(errorText({})).toBe('These cards could not be shown.');
     expect(errorText({ content: [{ type: 'image' }] })).toBe('These cards could not be shown.');
-  });
-});
-
-describe('renderMessage', () => {
-  it('should replace the view with one message', () => {
-    const root = document.createElement('main');
-    renderCards(root, { deck, cards: [], nextCursor: null, total: 0 });
-    renderMessage(root, 'These cards could not be shown.');
-
-    expect(root.children).toHaveLength(1);
-    expect(root.textContent).toBe('These cards could not be shown.');
   });
 });

@@ -1,4 +1,7 @@
 import type { CardsViewCard, CardsViewData, CardsViewStep } from '../../src/contract';
+import { el, isRecord, resultText } from '../shared/dom';
+
+export { renderMessage } from '../shared/dom';
 
 export interface RenderOptions {
   onRefresh?: () => void;
@@ -10,10 +13,6 @@ export interface RenderOptions {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GENERAL_ERROR = 'These cards could not be shown.';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
 
 function isTextOrNull(value: unknown): value is string | null {
   return value === null || typeof value === 'string';
@@ -76,22 +75,7 @@ export function addPage(shown: CardsViewData, next: CardsViewData): CardsViewDat
 
 /** The text an error result carries (what the model was told), or a general message. */
 export function errorText(result: { content?: unknown }): string {
-  const [first] = Array.isArray(result.content) ? result.content : [];
-  return isRecord(first) && first.type === 'text' && typeof first.text === 'string' && first.text
-    ? first.text
-    : GENERAL_ERROR;
-}
-
-/** Makes an element. Text always goes in as text, never as markup. */
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className: string,
-  ...children: (Node | string)[]
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.append(...children);
-  return node;
+  return resultText(result) ?? GENERAL_ERROR;
 }
 
 function plural(count: number, word: string): string {
@@ -147,7 +131,7 @@ function header(data: CardsViewData, options: RenderOptions): HTMLElement {
   const title = el('div', 'title', el('h1', '', data.deck.name), el('p', 'count', countText(data)));
   const head = el('header', 'head', title);
   if (options.onRefresh) {
-    const refresh = el('button', 'refresh', 'Refresh');
+    const refresh = el('button', 'refresh pill', 'Refresh');
     refresh.type = 'button';
     refresh.addEventListener('click', () => options.onRefresh?.());
     head.append(refresh);
@@ -163,7 +147,7 @@ function footer(data: CardsViewData, options: RenderOptions): HTMLElement[] {
     parts.push(notice);
   }
   if (data.nextCursor && options.onShowMore) {
-    const more = el('button', 'more', 'Show more');
+    const more = el('button', 'more pill', 'Show more');
     more.type = 'button';
     more.addEventListener('click', () => {
       // One request at a time: the next draw brings a fresh button.
@@ -182,9 +166,4 @@ export function renderCards(root: HTMLElement, data: CardsViewData, options: Ren
       ? el('ul', 'cards', ...data.cards.map(cardTile))
       : el('p', 'empty', 'No cards in this deck yet.');
   root.replaceChildren(header(data, options), body, ...footer(data, options));
-}
-
-/** Replaces the view with one line of text: loading, or something went wrong. */
-export function renderMessage(root: HTMLElement, text: string): void {
-  root.replaceChildren(el('p', 'message', text));
 }

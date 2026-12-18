@@ -14,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "vite build && tsc -p tsconfig.json",
+    "build": "node build-views.mjs && tsc -p tsconfig.json",
     "check-types": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.views.json",
     "dev": "vite build --watch",
     "lint": "eslint .",
