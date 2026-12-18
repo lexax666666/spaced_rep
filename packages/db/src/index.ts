@@ -7,3 +7,7 @@ export {
   readBuiltInStepType,
   readBuiltInStepTypes,
 } from './built-in-step-types';
+export {
+  type SeededStepType,
+  seedBuiltInStepTypes,
+} from './seed-built-in-step-types';

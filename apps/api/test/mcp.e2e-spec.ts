@@ -3,7 +3,9 @@ import { INestApplication, Logger } from '@nestjs/common';
 import { createServer } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { readBuiltInStepType, seedBuiltInStepTypes } from '@repo/db';
 import { CARDS_VIEW_URI, MCP_APP_MIME_TYPE, STEP_PREVIEW_URI } from '@repo/mcp-ui/contract';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
@@ -96,11 +98,8 @@ describe('MCP (e2e)', () => {
     await app.listen(port, '127.0.0.1');
 
     await pool.query('TRUNCATE TABLE users, oauth_client, oauth_resource, jwks CASCADE');
-    await pool.query(`INSERT INTO step_types (name) VALUES ('FLASH_CARD_GENERAL')`);
-    await pool.query(
-      `INSERT INTO step_type_versions (step_type_id, version)
-       SELECT id, 1 FROM step_types WHERE name = 'FLASH_CARD_GENERAL'`,
-    );
+    // The built-in step types, written from their files as a deploy writes them.
+    await seedBuiltInStepTypes(drizzle(pool));
 
     // Claude registers itself with a Client ID Metadata Document, which this
     // server fetches over HTTPS; a test cannot host one, so a signed-in user
@@ -532,23 +531,22 @@ describe('MCP (e2e)', () => {
           { name: string; builtIn: boolean; latestVersion: Record<string, unknown> }[]
         >(await client.callTool({ name: 'list_step_types', arguments: {} }));
 
+        const flashcard = readBuiltInStepType('flash-card-general');
         expect(types.map((type) => type.name)).toEqual(['FLASH_CARD_GENERAL']);
-        expect(types[0].builtIn).toBe(true);
+        expect(types[0]).toMatchObject({ builtIn: true, description: flashcard.description });
         expect(types[0].latestVersion).toMatchObject({
           id: await flashcardVersion(),
           version: 1,
-          fieldSchema: {},
-          sampleData: {},
+          fieldSchema: flashcard.fieldSchema,
+          sampleData: flashcard.sampleData,
         });
         expect(types[0].latestVersion).not.toHaveProperty('js');
       });
 
       it('should return a version with the parts of its code that were asked for', async () => {
+        // The built-in flashcard, whose code the seed wrote from its files.
+        const flashcard = readBuiltInStepType('flash-card-general');
         const versionId = await flashcardVersion();
-        await pool.query(
-          `UPDATE step_type_versions SET html = '<p></p>', css = 'p {}', js = 'function render() {}' WHERE id = $1`,
-          [versionId],
-        );
 
         const whole = toolJson<Record<string, unknown>>(
           await client.callTool({ name: 'get_step_type_version', arguments: { versionId } }),
@@ -556,11 +554,11 @@ describe('MCP (e2e)', () => {
         expect(whole).toMatchObject({
           id: versionId,
           version: 1,
-          html: '<p></p>',
-          css: 'p {}',
-          js: 'function render() {}',
-          fieldSchema: {},
-          sampleData: {},
+          html: flashcard.html,
+          css: flashcard.css,
+          js: flashcard.js,
+          fieldSchema: flashcard.fieldSchema,
+          sampleData: flashcard.sampleData,
           permissions: [],
         });
 
@@ -570,7 +568,7 @@ describe('MCP (e2e)', () => {
             arguments: { versionId, parts: ['js'] },
           }),
         );
-        expect(onlyJs.js).toBe('function render() {}');
+        expect(onlyJs.js).toBe(flashcard.js);
         expect(onlyJs).not.toHaveProperty('html');
         expect(onlyJs).not.toHaveProperty('css');
       });
