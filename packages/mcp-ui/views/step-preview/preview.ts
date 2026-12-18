@@ -19,6 +19,7 @@ export interface StepPreview {
 }
 
 const GENERAL_ERROR = 'This step could not be shown.';
+const REPLACED = 'A new step preview replaced the one that failed. It has not failed so far.';
 
 /**
  * The step preview, apart from the connection to the host, so it can be
@@ -31,11 +32,11 @@ export function createStepPreview(
 ): StepPreview {
   let stopStep = (): void => undefined;
 
-  // The model learns why the step failed, so it can fix code it wrote without
-  // the user copying the error over. It keeps the last error it was told
-  // until the next one. The user sees the error under the step either way.
-  const passOn = (message: string): void => {
-    tellModel(errorForModel(message)).catch((error: unknown) => {
+  // Whether the model was told that the step on screen failed.
+  let hasFailed = false;
+
+  const tell = (text: string): void => {
+    tellModel(text).catch((error: unknown) => {
       console.error(
         'Could not pass the error to the model:',
         error instanceof Error ? error.message : 'unknown error',
@@ -43,9 +44,19 @@ export function createStepPreview(
     });
   };
 
+  // The model learns why the step failed, so it can fix code it wrote without
+  // the user copying the error over. It keeps the last thing it was told, so
+  // it is told again when a new step replaces one that failed. The user sees
+  // the error under the step either way.
+  const passOn = (message: string): void => {
+    hasFailed = true;
+    tell(errorForModel(message));
+  };
+
   const showMessage = (text: string): void => {
     stopStep();
     stopStep = () => undefined;
+    hasFailed = false;
     renderMessage(root, text);
   };
 
@@ -62,6 +73,8 @@ export function createStepPreview(
         return;
       }
       stopStep();
+      if (hasFailed) tell(REPLACED);
+      hasFailed = false;
       stopStep = renderPreview(root, preview, { onError: passOn });
     },
     cancel: () => showMessage('The step was not loaded.'),

@@ -11,6 +11,7 @@ import {
   createBetterAuth,
   resolveBetterAuthSecret,
 } from './better-auth';
+import { CardsPreviewResource } from './cards-preview.resource';
 import { CardsViewResource } from './cards-view.resource';
 import { allowsBetterAuthSignUp, resolvePublicUrl } from './public-url';
 import { SignInPagesController } from './sign-in-pages.controller';
@@ -54,6 +55,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
     CardToolsController,
     StepTypeToolsController,
     CardsViewResource,
+    CardsPreviewResource,
     StepPreviewResource,
     SignInPagesController,
   ],

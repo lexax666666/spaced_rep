@@ -61,6 +61,30 @@ describe('createStepPreview', () => {
     expect(text).toContain('"x is not defined"');
   });
 
+  it('should tell the model when a new step replaces one it was told had failed', async () => {
+    const tellModel = vi.fn().mockResolvedValue(undefined);
+    const preview = createStepPreview(root, tellModel);
+    preview.show(result);
+    failInFrame('x is not defined');
+
+    preview.show(result);
+    await Promise.resolve();
+
+    expect(tellModel).toHaveBeenCalledTimes(2);
+    const [text] = tellModel.mock.calls[1] as [string];
+    expect(text).toBe('A new step preview replaced the one that failed. It has not failed so far.');
+  });
+
+  it('should say nothing to the model when the step before had not failed', () => {
+    const tellModel = vi.fn().mockResolvedValue(undefined);
+    const preview = createStepPreview(root, tellModel);
+    preview.show(result);
+
+    preview.show(result);
+
+    expect(tellModel).not.toHaveBeenCalled();
+  });
+
   it('should carry on when the host will not pass an error to the model', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const tellModel = vi.fn().mockRejectedValue(new Error('Method not found'));

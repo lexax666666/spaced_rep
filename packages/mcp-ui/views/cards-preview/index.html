@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <!--
+      A step's code may not send its frame to another page. A frame made
+      from srcdoc is not a page from elsewhere, so the steps themselves still load.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
+    <title>Spaced Rep card preview</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="root">
+      <p class="message">Loading the cards…</p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

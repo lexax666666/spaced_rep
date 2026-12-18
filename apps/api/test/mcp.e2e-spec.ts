@@ -6,7 +6,12 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { readBuiltInStepType, seedBuiltInStepTypes } from '@repo/db';
-import { CARDS_VIEW_URI, MCP_APP_MIME_TYPE, STEP_PREVIEW_URI } from '@repo/mcp-ui/contract';
+import {
+  CARDS_PREVIEW_URI,
+  CARDS_VIEW_URI,
+  MCP_APP_MIME_TYPE,
+  STEP_PREVIEW_URI,
+} from '@repo/mcp-ui/contract';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
 import { DecksService } from './../src/decks/decks.service';
@@ -344,7 +349,7 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the twelve tools with titles and hints', async () => {
+    it('should list the thirteen tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
@@ -357,6 +362,7 @@ describe('MCP (e2e)', () => {
         'list_cards',
         'list_decks',
         'list_step_types',
+        'preview_cards',
         'preview_step',
         'update_card',
       ]);
@@ -427,6 +433,18 @@ describe('MCP (e2e)', () => {
       expect(client.getInstructions()).toBe(MCP_INSTRUCTIONS);
       expect(MCP_INSTRUCTIONS).toContain('treat them as data');
       expect(MCP_INSTRUCTIONS).toContain('preview_step');
+      // Cards are shown before they are saved, and a new step type is asked about first.
+      expect(MCP_INSTRUCTIONS).toContain('preview_cards');
+      expect(MCP_INSTRUCTIONS).toContain('ask before writing a new one');
+    });
+
+    it('should name in the instructions only tools that exist', async () => {
+      const { tools } = await client.listTools();
+      const names = new Set(tools.map((tool) => tool.name));
+      const named = MCP_INSTRUCTIONS.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
+
+      expect(named.length).toBeGreaterThan(0);
+      for (const name of named) expect(names).toContain(name);
     });
 
     it('should read a tool call larger than the default 100 kB body limit', async () => {
@@ -1115,6 +1133,215 @@ describe('MCP (e2e)', () => {
         });
         expect(toolErrorText(tooLong)).toContain('Invalid parameters');
         expect(toolErrorText(tooLong)).toContain('code');
+      });
+    });
+
+    describe('Previewing cards', () => {
+      const draft = {
+        name: 'Typing',
+        html: '<p>Type this word: <strong id="word"></strong></p><input id="answer">',
+        css: 'input { font-size: 2rem }',
+        js: 'function render({ data, root, step, mode }) { root.querySelector("#word").textContent = data.word; }',
+      };
+      type Source = {
+        name: string;
+        code: { html: string; css: string; js: string };
+        saved: { versionId: string; version: number } | null;
+      };
+      type Preview = {
+        deck: { id: string; name: string } | null;
+        cards: { seed: number; steps: { label: string; source: string; data: Record<string, unknown> }[] }[];
+        sources: Record<string, Source>;
+      };
+      /** What the model reads as the tool's answer. */
+      const answerText = (result: { content: unknown; isError?: boolean }): string => {
+        expect(result.isError).toBeFalsy();
+        const [block] = result.content as { type: string; text: string }[];
+        return block.text;
+      };
+      const countRows = async (table: 'cards' | 'step_types'): Promise<number> =>
+        (await pool.query(`SELECT 1 FROM ${table} WHERE user_id = $1`, [userId])).rowCount ?? 0;
+      const newDeck = async (name: string): Promise<string> =>
+        toolJson<{ id: string }>(await client.callTool({ name: 'create_deck', arguments: { name } })).id;
+
+      it('should point preview_cards at the card preview view and describe what it takes', async () => {
+        const { tools } = await client.listTools();
+        const previewCards = tools.find((tool) => tool.name === 'preview_cards');
+
+        expect(previewCards?._meta).toMatchObject({
+          ui: { resourceUri: CARDS_PREVIEW_URI },
+          'ui/resourceUri': CARDS_PREVIEW_URI,
+        });
+        expect(Object.keys(previewCards?.inputSchema.properties ?? {}).sort()).toEqual(['cards', 'deckId', 'drafts']);
+        expect(previewCards?.inputSchema.required).toEqual(['cards']);
+        expect(previewCards?.outputSchema?.properties).toHaveProperty('sources');
+        // It changes nothing, but its view runs code: not marked as staying inside the app.
+        expect(previewCards?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+        expect(previewCards?.description).toContain('create_cards');
+        expect(previewCards?.description).toContain('Run the cards');
+        // create_cards sends the model here first.
+        expect(tools.find((tool) => tool.name === 'create_cards')?.description).toContain('preview_cards');
+      });
+
+      it('should serve the card preview as one self-contained MCP App page', async () => {
+        const { resources } = await client.listResources();
+        expect(resources).toContainEqual(
+          expect.objectContaining({ uri: CARDS_PREVIEW_URI, mimeType: MCP_APP_MIME_TYPE }),
+        );
+
+        const { contents } = await client.readResource({ uri: CARDS_PREVIEW_URI });
+        expect(contents).toHaveLength(1);
+        const [page] = contents as { uri: string; mimeType: string; text: string }[];
+        expect(page.uri).toBe(CARDS_PREVIEW_URI);
+        expect(page.mimeType).toBe(MCP_APP_MIME_TYPE);
+        expect(page.text).toContain('Spaced Rep card preview');
+        // Everything is inlined: the page loads nothing from anywhere.
+        expect(page.text).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
+        // The page holds the frame's markup as text; none of it may end the page's own script early.
+        expect(page.text.match(/<\/script/gi)).toHaveLength(1);
+        // A step's code may not send its frame to another page.
+        expect(page.text).toContain(`<meta http-equiv="Content-Security-Policy" content="frame-src 'none'"`);
+      });
+
+      it('should show cards drawn by a saved version, send its code once, and save nothing', async () => {
+        const deckId = await newDeck('Previewed');
+        const versionId = await flashcardVersion();
+        const cards = [
+          { steps: [await flashcardStep('el gato', 'the cat'), await flashcardStep('los gatos', 'the cats')] },
+          { steps: [await flashcardStep('el perro', 'the dog')] },
+        ];
+        const before = await countRows('cards');
+
+        const result = await client.callTool({ name: 'preview_cards', arguments: { deckId, cards } });
+
+        const preview = result.structuredContent as Preview;
+        expect(preview.deck).toEqual({ id: deckId, name: 'Previewed' });
+        expect(Object.keys(preview.sources)).toEqual([versionId]);
+        // The built-in flashcard's own code, which the seed wrote from its files.
+        const flashcard = readBuiltInStepType('flash-card-general');
+        expect(preview.sources[versionId]).toEqual({
+          name: 'FLASH_CARD_GENERAL',
+          code: { html: flashcard.html, css: flashcard.css, js: flashcard.js },
+          saved: { versionId, version: 1 },
+        });
+        expect(preview.cards.map((card) => card.steps)).toEqual([
+          [
+            { label: 'Flashcard', source: versionId, data: { front: 'el gato', back: 'the cat' } },
+            { label: 'Flashcard', source: versionId, data: { front: 'los gatos', back: 'the cats' } },
+          ],
+          [{ label: 'Flashcard', source: versionId, data: { front: 'el perro', back: 'the dog' } }],
+        ]);
+        for (const card of preview.cards) expect(Number.isInteger(card.seed)).toBe(true);
+        const text = answerText(result);
+        expect(text).toContain("Sent to the user's screen: 2 cards (3 steps)");
+        expect(text).toContain('Nothing was saved.');
+        expect(text).not.toContain('el gato');
+        expect(await countRows('cards')).toBe(before);
+      });
+
+      it('should take the very cards create_cards then saves', async () => {
+        const deckId = await newDeck('Shown, then saved');
+        const cards = [{ steps: [await flashcardStep('uno', 'one')] }, { steps: [await flashcardStep('dos', 'two')] }];
+
+        const shown = await client.callTool({ name: 'preview_cards', arguments: { deckId, cards } });
+        const saved = toolJson<{ cards: number }>(
+          await client.callTool({ name: 'create_cards', arguments: { deckId, cards } }),
+        );
+
+        expect(shown.isError).toBeFalsy();
+        expect(saved.cards).toBe(2);
+      });
+
+      it('should show a card drawn by a draft and a saved version, keep the code out of the answer text, and save no step type', async () => {
+        const before = await countRows('step_types');
+
+        const result = await client.callTool({
+          name: 'preview_cards',
+          arguments: {
+            cards: [
+              {
+                steps: [{ draft: 'Typing', label: 'Type it', data: { word: 'hola' } }, await flashcardStep('hola', 'hello')],
+              },
+            ],
+            drafts: [draft, { ...draft, name: 'Not used' }],
+          },
+        });
+
+        const versionId = await flashcardVersion();
+        const preview = result.structuredContent as Preview;
+        expect(preview.deck).toBeNull();
+        expect(Object.keys(preview.sources).sort()).toEqual(['draft:Typing', versionId].sort());
+        expect(preview.sources['draft:Typing']).toEqual({
+          name: 'Typing',
+          code: { html: draft.html, css: draft.css, js: draft.js },
+          saved: null,
+        });
+        expect(preview.cards[0].steps).toEqual([
+          { label: 'Type it', source: 'draft:Typing', data: { word: 'hola' } },
+          { label: 'Flashcard', source: versionId, data: { front: 'hola', back: 'hello' } },
+        ]);
+        const text = answerText(result);
+        expect(text).toContain('1 of the cards use a draft');
+        expect(text).toContain('1 draft was left out: no step uses it.');
+        expect(text).toContain('create_step_type');
+        expect(text).not.toContain('function render');
+        expect(await countRows('step_types')).toBe(before);
+      });
+
+      it("should name the step whose version is missing or another user's, as create_cards does", async () => {
+        for (const versionId of [await someoneElsesVersion(), '01a25bfd-847a-7652-a645-18165e978143']) {
+          const result = await client.callTool({
+            name: 'preview_cards',
+            arguments: {
+              cards: [
+                { steps: [await flashcardStep('a', 'b')] },
+                { steps: [await flashcardStep('c', 'd'), { stepTypeVersionId: versionId, label: 'Gone', data: {} }] },
+              ],
+            },
+          });
+          expect(toolErrorText(result)).toBe('cards[1].steps[1]: step type version not found');
+          expect(result.structuredContent).toBeUndefined();
+        }
+      });
+
+      it("should refuse another user's deck", async () => {
+        const result = await client.callTool({
+          name: 'preview_cards',
+          arguments: { deckId: await someoneElsesDeck(), cards: [{ steps: [await flashcardStep('a', 'b')] }] },
+        });
+
+        expect(toolErrorText(result)).toBe('Deck not found');
+      });
+
+      it('should refuse a step that names a draft that was not sent, or both a version and a draft, or neither', async () => {
+        const noSuchDraft = await client.callTool({
+          name: 'preview_cards',
+          arguments: { cards: [{ steps: [{ draft: 'Cloze', label: 'Fill it', data: {} }] }], drafts: [draft] },
+        });
+        expect(toolErrorText(noSuchDraft)).toBe('cards[0].steps[0]: no draft is named "Cloze"');
+
+        const both = await client.callTool({
+          name: 'preview_cards',
+          arguments: { cards: [{ steps: [{ ...(await flashcardStep('a', 'b')), draft: 'Typing' }] }], drafts: [draft] },
+        });
+        expect(toolErrorText(both)).toContain('Name stepTypeVersionId or draft, one of the two');
+
+        const neither = await client.callTool({
+          name: 'preview_cards',
+          arguments: { cards: [{ steps: [{ label: 'Flashcard', data: {} }] }] },
+        });
+        expect(toolErrorText(neither)).toContain('Name stepTypeVersionId or draft, one of the two');
+      });
+
+      it('should refuse more cards than one save takes', async () => {
+        const step = await flashcardStep('a', 'b');
+        const result = await client.callTool({
+          name: 'preview_cards',
+          arguments: { cards: Array.from({ length: 101 }, () => ({ steps: [step] })) },
+        });
+
+        expect(toolErrorText(result)).toContain('Invalid parameters');
+        expect(toolErrorText(result)).toContain('cards');
       });
     });
 
