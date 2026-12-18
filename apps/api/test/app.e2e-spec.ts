@@ -467,6 +467,116 @@ describe('App (e2e)', () => {
         'FLASH_CARD_GENERAL',
       ]);
     });
+
+    /** A step type owned by another user, with one version. */
+    async function someoneElsesStepType(): Promise<{
+      stepTypeId: string;
+      versionId: string;
+    }> {
+      const owner = await pool.query<{ id: string }>(
+        `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+        [`step-type-owner-${Date.now()}@example.com`],
+      );
+      const stepType = await pool.query<{ id: string }>(
+        `INSERT INTO step_types (user_id, name) VALUES ($1, 'Private') RETURNING id`,
+        [owner.rows[0].id],
+      );
+      const version = await pool.query<{ id: string }>(
+        `INSERT INTO step_type_versions (step_type_id, version) VALUES ($1, 1) RETURNING id`,
+        [stepType.rows[0].id],
+      );
+      return { stepTypeId: stepType.rows[0].id, versionId: version.rows[0].id };
+    }
+
+    it('GET /step-types/:id — should return one step type with its versions, without code', async () => {
+      const { rows } = await pool.query<{ step_type_id: string }>(
+        `SELECT step_type_id FROM step_type_versions WHERE id = $1`,
+        [flashCardVersionId],
+      );
+
+      const res = await request(app.getHttpServer())
+        .get(`/step-types/${rows[0].step_type_id}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id: rows[0].step_type_id,
+        name: 'FLASH_CARD_GENERAL',
+        userId: null,
+      });
+      expect(res.body.versions).toHaveLength(1);
+      expect(res.body.versions[0]).toMatchObject({
+        id: flashCardVersionId,
+        version: 1,
+      });
+      expect(res.body.versions[0]).not.toHaveProperty('js');
+    });
+
+    it("GET /step-types/:id — should return 404 for another user's step type", async () => {
+      const { stepTypeId } = await someoneElsesStepType();
+
+      const res = await request(app.getHttpServer())
+        .get(`/step-types/${stepTypeId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(404);
+
+      expect(res.body.message).toBe('Step type not found');
+    });
+
+    it('GET /step-types/:id — should return 400 for an id that is not a UUID, and 401 without token', async () => {
+      await request(app.getHttpServer())
+        .get('/step-types/not-a-uuid')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+      await request(app.getHttpServer())
+        .get(`/step-types/${flashCardVersionId}`)
+        .expect(401);
+    });
+
+    it('GET /step-type-versions/:id — should return one version with its code', async () => {
+      await pool.query(
+        `UPDATE step_type_versions SET js = 'function render() {}' WHERE id = $1`,
+        [flashCardVersionId],
+      );
+
+      const res = await request(app.getHttpServer())
+        .get(`/step-type-versions/${flashCardVersionId}`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id: flashCardVersionId,
+        version: 1,
+        html: '',
+        css: '',
+        js: 'function render() {}',
+        fieldSchema: {},
+        sampleData: {},
+        permissions: [],
+      });
+    });
+
+    it("GET /step-type-versions/:id — should return 404 for another user's version and for an unknown one", async () => {
+      const { versionId } = await someoneElsesStepType();
+
+      for (const id of [versionId, '00000000-0000-7000-8000-000000000000']) {
+        const res = await request(app.getHttpServer())
+          .get(`/step-type-versions/${id}`)
+          .set('Authorization', `Bearer ${accessToken}`)
+          .expect(404);
+        expect(res.body.message).toBe('Step type version not found');
+      }
+    });
+
+    it('GET /step-type-versions/:id — should return 400 for an id that is not a UUID, and 401 without token', async () => {
+      await request(app.getHttpServer())
+        .get('/step-type-versions/not-a-uuid')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+      await request(app.getHttpServer())
+        .get(`/step-type-versions/${flashCardVersionId}`)
+        .expect(401);
+    });
   });
 
   // ─── Malformed ids ───────────────────────────────────────

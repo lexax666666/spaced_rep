@@ -141,4 +141,91 @@ describe('StepTypesDao', () => {
       expect(await dao.findUsableVersionIds(userId, [])).toEqual([]);
     });
   });
+
+  describe('getUsableVersion', () => {
+    it('should return a built-in version with its code', async () => {
+      await db
+        .update(stepTypeVersions)
+        .set({ html: '<p></p>', css: 'p {}', js: 'function render() {}' })
+        .where(eq(stepTypeVersions.id, builtInVersionId));
+
+      const version = await dao.getUsableVersion(userId, builtInVersionId);
+
+      expect(version).toMatchObject({
+        id: builtInVersionId,
+        version: 1,
+        html: '<p></p>',
+        css: 'p {}',
+        js: 'function render() {}',
+      });
+    });
+
+    it("should return a version of the user's own step type", async () => {
+      const version = await dao.getUsableVersion(userId, ownVersionId);
+
+      expect(version?.id).toBe(ownVersionId);
+    });
+
+    it("should not return another user's version", async () => {
+      expect(await dao.getUsableVersion(userId, othersVersionId)).toBeNull();
+    });
+
+    it('should return null for an unknown id', async () => {
+      expect(await dao.getUsableVersion(userId, MISSING_ID)).toBeNull();
+    });
+  });
+
+  describe('getStepTypeWithVersions', () => {
+    const stepTypeIdOf = async (versionId: string): Promise<string> => {
+      const [version] = await db
+        .select()
+        .from(stepTypeVersions)
+        .where(eq(stepTypeVersions.id, versionId));
+      return version.stepTypeId;
+    };
+
+    it('should return the step type with a summary of each version, newest first', async () => {
+      const stepTypeId = await stepTypeIdOf(ownVersionId);
+      const [second] = await db
+        .insert(stepTypeVersions)
+        .values({ stepTypeId, version: 2, js: 'function render() {}' })
+        .returning();
+
+      const result = await dao.getStepTypeWithVersions(userId, stepTypeId);
+
+      expect(result).toMatchObject({ id: stepTypeId, name: 'Chess move', userId });
+      expect(result?.versions.map((version) => version.id)).toEqual([
+        second.id,
+        ownVersionId,
+      ]);
+      // A summary carries no code.
+      expect(result?.versions[0]).toEqual({
+        id: second.id,
+        version: 2,
+        permissions: [],
+        fieldSchema: {},
+        sampleData: {},
+        createdAt: second.createdAt,
+      });
+    });
+
+    it('should return a built-in step type', async () => {
+      const stepTypeId = await stepTypeIdOf(builtInVersionId);
+
+      const result = await dao.getStepTypeWithVersions(userId, stepTypeId);
+
+      expect(result).toMatchObject({ name: 'FLASH_CARD_GENERAL', userId: null });
+      expect(result?.versions).toHaveLength(1);
+    });
+
+    it("should not return another user's step type", async () => {
+      const stepTypeId = await stepTypeIdOf(othersVersionId);
+
+      expect(await dao.getStepTypeWithVersions(userId, stepTypeId)).toBeNull();
+    });
+
+    it('should return null for an unknown id', async () => {
+      expect(await dao.getStepTypeWithVersions(userId, MISSING_ID)).toBeNull();
+    });
+  });
 });

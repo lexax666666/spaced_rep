@@ -167,6 +167,71 @@ describe('CardsService', () => {
     });
   });
 
+  describe('findPage', () => {
+    const flashcard = (front: string) => ({
+      steps: [
+        {
+          stepTypeVersionId: '',
+          label: 'Flashcard',
+          data: { front, back: 'back' },
+        },
+      ],
+    });
+
+    // Three cards; returns their ids newest first.
+    const createThreeCards = async (): Promise<string[]> => {
+      const ids: string[] = [];
+      for (const front of ['one', 'two', 'three']) {
+        const dto = flashcard(front);
+        dto.steps[0].stepTypeVersionId = versionId;
+        ids.unshift((await service.create(testUserId, testDeckId, dto)).id);
+      }
+      return ids;
+    };
+
+    it('should return the deck, a page of cards with their steps, the cursor and the total', async () => {
+      const newestFirst = await createThreeCards();
+
+      const page = await service.findPage(testUserId, testDeckId, { limit: 2 });
+
+      expect(page.deck.id).toBe(testDeckId);
+      expect(page.cards.map((card) => card.id)).toEqual(newestFirst.slice(0, 2));
+      expect(page.cards[0].steps[0].data).toEqual({ front: 'three', back: 'back' });
+      expect(page.nextCursor).toBe(newestFirst[1]);
+      expect(page.total).toBe(3);
+    });
+
+    it('should end with a page that has no cursor', async () => {
+      const newestFirst = await createThreeCards();
+
+      const page = await service.findPage(testUserId, testDeckId, {
+        cursor: newestFirst[1],
+        limit: 2,
+      });
+
+      expect(page.cards.map((card) => card.id)).toEqual([newestFirst[2]]);
+      expect(page.nextCursor).toBeNull();
+      expect(page.total).toBe(3);
+    });
+
+    it('should return an empty page for a deck with no cards', async () => {
+      const page = await service.findPage(testUserId, testDeckId, { limit: 2 });
+
+      expect(page).toMatchObject({ cards: [], nextCursor: null, total: 0 });
+    });
+
+    it("should throw NotFoundException for another user's deck", async () => {
+      const [other] = await db
+        .insert(users)
+        .values({ email: 'other-page@example.com' })
+        .returning();
+
+      await expect(
+        service.findPage(other.id, testDeckId, { limit: 2 }),
+      ).rejects.toThrow(new NotFoundException('Deck not found'));
+    });
+  });
+
   describe('findOne', () => {
     it('should return card with its steps', async () => {
       const created = await service.create(testUserId, testDeckId, {

@@ -25,9 +25,13 @@ export interface CardsViewCard {
 export const CARDS_VIEW_DEFAULT_LIMIT = 50;
 export const CARDS_VIEW_MAX_LIMIT = 200;
 
-/** cards holds at most the limit asked for, newest first; total counts the whole deck. */
+/**
+ * One page of a deck's cards, newest first. nextCursor asks list_cards for the
+ * page after this one and is null on the last page; total counts the whole deck.
+ */
 export interface CardsViewData {
   deck: { id: string; name: string };
   cards: CardsViewCard[];
+  nextCursor: string | null;
   total: number;
 }
