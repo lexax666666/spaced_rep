@@ -1,5 +1,6 @@
 {
   "name": "FLASH_CARD_GENERAL",
+  "description": "A question or prompt on the front and its answer on the back. The front shows first; a tap flips the card. For anything that is one question with one answer.",
   "version": 1,
   "fieldSchema": {
     "type": "object",

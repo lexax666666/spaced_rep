@@ -29,12 +29,18 @@ const find = <T extends HTMLElement>(
   return found;
 };
 
-/** Draws the flashcard the way the step frame does: css, html, then the js and its render. */
-function draw(data: unknown, mode = 'review'): Drawn {
+/** Puts the flashcard's html in a root, as the step frame does before render runs. */
+function mount(): { root: HTMLElement; render: Render } {
   const root = document.createElement('div');
   document.body.replaceChildren(root);
   root.innerHTML = flashcard.html;
   const render = new Function(`${flashcard.js}\nreturn render;`)() as Render;
+  return { root, render };
+}
+
+/** Draws the flashcard the way the step frame does: css, html, then the js and its render. */
+function draw(data: unknown, mode = 'review'): Drawn {
+  const { root, render } = mount();
   const finish = vi.fn();
 
   render({ data, seed: 1, mode, root, step: { finish } });
@@ -50,6 +56,7 @@ function draw(data: unknown, mode = 'review'): Drawn {
 }
 
 const card = { front: 'What is the capital of France?', back: 'Paris' };
+const card1 = card;
 
 describe('The built-in flashcard', () => {
   describe('in a review', () => {
@@ -164,6 +171,11 @@ describe('The built-in flashcard', () => {
       expect(root.querySelector('img, b')).toBeNull();
     });
 
+    it('should hide what is hidden by its own css, whatever the page around it does', () => {
+      // .face sets display, which would show a hidden face without this rule.
+      expect(flashcard.css).toMatch(/\[hidden\]\s*\{\s*display:\s*none/);
+    });
+
     it('should keep line breaks', () => {
       const { root } = draw({ front: 'one\ntwo', back: 'three' });
 
@@ -175,6 +187,32 @@ describe('The built-in flashcard', () => {
       const { root } = draw({ front: '2 + 2', back: 4 });
 
       expect(find(root, '[data-text="back"]').textContent).toBe('4');
+    });
+
+    it('should show the card only once it is drawn, so one that fails shows no empty card', () => {
+      const { root, render } = mount();
+      const card = find(root, '.flashcard');
+      expect(card.hidden).toBe(true);
+
+      expect(() =>
+        render({
+          data: { front: 'no back' },
+          seed: 1,
+          mode: 'review',
+          root,
+          step: { finish: vi.fn() },
+        }),
+      ).toThrow(/back/);
+      expect(card.hidden).toBe(true);
+
+      render({
+        data: card1,
+        seed: 1,
+        mode: 'review',
+        root,
+        step: { finish: vi.fn() },
+      });
+      expect(card.hidden).toBe(false);
     });
 
     it.each([

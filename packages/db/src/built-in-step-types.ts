@@ -19,6 +19,8 @@ export const builtInStepTypesFolder = path.join(
 export interface BuiltInStepType {
   /** Its name in step_types. */
   name: string;
+  /** What it is for, in a sentence or two: a model reads this to pick a step type. */
+  description: string;
   /** The version of the step type that this code is. */
   version: number;
   html: string;
@@ -36,6 +38,52 @@ const FOLDER_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+type StepTypeCode = Pick<BuiltInStepType, 'html' | 'css' | 'js'>;
+
+/**
+ * A built-in step type from the text of its type.json and its code. Throws,
+ * naming the folder, when type.json is not what it must be.
+ */
+export function parseBuiltInStepType(
+  folderName: string,
+  typeJson: string,
+  code: StepTypeCode,
+): BuiltInStepType {
+  const wrong = (reason: string): Error =>
+    new Error(`${folderName}/type.json ${reason}`);
+
+  let described: unknown;
+  try {
+    described = JSON.parse(typeJson);
+  } catch {
+    throw wrong('is not JSON');
+  }
+  if (
+    !isObject(described) ||
+    typeof described.name !== 'string' ||
+    typeof described.description !== 'string' ||
+    !Number.isInteger(described.version) ||
+    (described.version as number) < 1 ||
+    !isObject(described.fieldSchema) ||
+    !isObject(described.sampleData)
+  ) {
+    throw wrong(
+      'must hold name, description, version (1 or more), fieldSchema and sampleData',
+    );
+  }
+
+  return {
+    name: described.name,
+    description: described.description,
+    version: described.version as number,
+    html: code.html,
+    css: code.css,
+    js: code.js,
+    fieldSchema: described.fieldSchema,
+    sampleData: described.sampleData,
+  };
+}
+
 /** One built-in step type, by its folder's name, such as "flash-card-general". */
 export function readBuiltInStepType(folderName: string): BuiltInStepType {
   const folder = path.join(builtInStepTypesFolder, folderName);
@@ -46,28 +94,11 @@ export function readBuiltInStepType(folderName: string): BuiltInStepType {
   const read = (file: string): string =>
     readFileSync(path.join(folder, file), 'utf8');
 
-  const described: unknown = JSON.parse(read('type.json'));
-  if (
-    !isObject(described) ||
-    typeof described.name !== 'string' ||
-    !Number.isInteger(described.version) ||
-    !isObject(described.fieldSchema) ||
-    !isObject(described.sampleData)
-  ) {
-    throw new Error(
-      `${folderName}/type.json must hold name, version, fieldSchema and sampleData`,
-    );
-  }
-
-  return {
-    name: described.name,
-    version: described.version as number,
+  return parseBuiltInStepType(folderName, read('type.json'), {
     html: read('step.html'),
     css: read('step.css'),
     js: read('step.js'),
-    fieldSchema: described.fieldSchema,
-    sampleData: described.sampleData,
-  };
+  });
 }
 
 /** Every built-in step type, in the order of their folders' names. */

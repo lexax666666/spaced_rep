@@ -10,6 +10,15 @@
   margin: 0 auto;
 }
 
+/*
+ * A face sets its own display, which would show it while it is hidden. The
+ * step frame has a rule for this too; the card does not lean on it.
+ */
+.flashcard[hidden],
+.flashcard [hidden] {
+  display: none;
+}
+
 /* Only the front can be tapped. */
 .flashcard[data-side='front'] .face {
   cursor: pointer;
@@ -23,7 +32,7 @@
   padding: 20px;
   border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   border-radius: 12px;
-  text-align: center;
+  justify-items: center;
 }
 
 .face-name {
@@ -35,8 +44,12 @@
   opacity: 0.65;
 }
 
-/* The card's text is shown as written: its line breaks kept, long words broken. */
+/*
+ * The card's text is shown as written: its line breaks kept, long words
+ * broken. One line sits in the middle of the card; several line up on the left.
+ */
 .face-text {
+  max-width: 100%;
   margin: 0;
   font-size: 1.25rem;
   line-height: 1.4;

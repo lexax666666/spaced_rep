@@ -1,4 +1,5 @@
 import {
+  parseBuiltInStepType,
   readBuiltInStepType,
   readBuiltInStepTypes,
 } from './built-in-step-types';
@@ -34,11 +35,23 @@ describe('readBuiltInStepTypes', () => {
 });
 
 describe('readBuiltInStepType', () => {
+  const code = { html: '<input>', css: '', js: 'function render() {}' };
+  const described = {
+    name: 'TYPING',
+    description: 'Type the word',
+    version: 1,
+    fieldSchema: { type: 'object', required: ['word'] },
+    sampleData: { word: 'hola' },
+  };
+
   it('should read the flashcard: its name, its version and what a step holds', () => {
     const flashcard = readBuiltInStepType('flash-card-general');
 
     expect(flashcard.name).toBe('FLASH_CARD_GENERAL');
     expect(flashcard.version).toBe(1);
+    // What a model reads to pick a step type for a card.
+    expect(flashcard.description).toMatch(/front/);
+    expect(flashcard.description).toMatch(/back/);
     expect(flashcard.fieldSchema).toMatchObject({
       type: 'object',
       required: ['front', 'back'],
@@ -51,6 +64,29 @@ describe('readBuiltInStepType', () => {
 
   it('should refuse a folder that is not there, naming it', () => {
     expect(() => readBuiltInStepType('no-such-type')).toThrow(/no-such-type/);
+  });
+
+  it('should say which folder holds a type.json that cannot be read', () => {
+    expect(() => parseBuiltInStepType('typing', '{ not json', code)).toThrow(
+      /typing\/type\.json/,
+    );
+    expect(() =>
+      parseBuiltInStepType(
+        'typing',
+        JSON.stringify({ ...described, version: 0 }),
+        code,
+      ),
+    ).toThrow(/typing\/type\.json/);
+    expect(() =>
+      parseBuiltInStepType(
+        'typing',
+        JSON.stringify({ ...described, description: undefined }),
+        code,
+      ),
+    ).toThrow(/typing\/type\.json/);
+    expect(
+      parseBuiltInStepType('typing', JSON.stringify(described), code),
+    ).toEqual({ ...described, ...code });
   });
 
   it('should refuse a name that leaves the folder', () => {

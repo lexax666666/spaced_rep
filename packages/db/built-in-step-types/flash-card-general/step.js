@@ -28,6 +28,10 @@ function render({ data, root, step, mode }) {
   root.querySelector('[data-text="front"]').textContent = sides.front;
   root.querySelector('[data-text="back"]').textContent = sides.back;
 
+  // The html keeps the card hidden until here, so a card whose data is wrong
+  // shows its error and no empty card.
+  card.hidden = false;
+
   if (mode !== 'review') {
     // Context, and any mode added after this version was saved.
     card.dataset.side = 'both';
