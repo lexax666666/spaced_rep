@@ -1,0 +1,22 @@
+{
+  "name": "FLASH_CARD_GENERAL",
+  "version": 1,
+  "fieldSchema": {
+    "type": "object",
+    "required": ["front", "back"],
+    "properties": {
+      "front": {
+        "type": "string",
+        "description": "The side shown first: the question or prompt"
+      },
+      "back": {
+        "type": "string",
+        "description": "The side shown after a tap: the answer"
+      }
+    }
+  },
+  "sampleData": {
+    "front": "What is the capital of France?",
+    "back": "Paris"
+  }
+}

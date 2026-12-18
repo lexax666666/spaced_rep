@@ -10,11 +10,12 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "check-types": "tsc -p tsconfig.json --noEmit",
+    "check-types": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.spec.json",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "generate": "drizzle-kit generate",
     "lint": "eslint .",
-    "migrate": "tsx src/migrate.ts"
+    "migrate": "tsx src/migrate.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
@@ -26,8 +27,12 @@
     "@types/node": "22.19.3",
     "@types/pg": "8.16.0",
     "drizzle-kit": "0.31.8",
+    "esbuild": "0.28.2",
     "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "happy-dom": "21.0.4",
     "tsx": "4.21.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vitest": "5.1.1"
   }
 }
