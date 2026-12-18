@@ -12,7 +12,8 @@ The step types that ship with the app and belong to no user: one folder each.
 ## Changing one
 
 - **A fix that saved cards cannot break on** (a bug, a style, wording): edit the files and leave `version` as it is. The next deploy writes them over that version in place, and every card drawn by it gets the fix.
-- **Anything a saved card could break on** (a field renamed or removed, data read differently): raise `version` in `type.json`. The next deploy adds the new version beside the old one. Saved cards stay on the version they were given, and new cards get the new one. The older version's code is then no longer in these files, so it can no longer be fixed from here.
+- **Anything a saved card could break on** (a field renamed or removed, data read differently): raise `version` in `type.json`. The next deploy adds the new version beside the old one. Saved cards stay on the version they were given, and new cards get the new one.
+  From then on nothing writes the older version. It can no longer be fixed from here, and a database that has not yet had its latest code never gets it. So raise a version only after production has been released with the older version's latest code.
 
 A built-in version's code, field schema or sample data changed by hand in a database is put back to what the files hold at the next deploy.
 
