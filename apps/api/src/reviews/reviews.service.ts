@@ -277,6 +277,17 @@ export class ReviewsService {
     return { deck: { id: deck.id, name: deck.name }, cards: cardsToAsk, total };
   }
 
+  /**
+   * How many cards of each of the user's decks have something to ask right
+   * now. A deck with none is not in the map.
+   */
+  countDueCardsByDeck(
+    userId: string,
+    now: Date = new Date(),
+  ): Promise<Map<string, number>> {
+    return this.cardsDao.countDueCardsByDeck(userId, now);
+  }
+
   /** Asks FSRS where a step goes after this rating. */
   private scheduleStep(
     step: Step,

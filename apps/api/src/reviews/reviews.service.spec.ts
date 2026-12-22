@@ -745,4 +745,25 @@ describe('ReviewsService', () => {
       ).rejects.toThrow(NotFoundException);
     });
   });
+
+  describe('countDueCardsByDeck', () => {
+    it("should count a deck's due cards, and stop counting a card once it is reviewed", async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      const second = await insertCard();
+      await insertSteps(second.id, ['Second']);
+
+      const before = await service.countDueCardsByDeck(
+        testUserId,
+        FIRST_REVIEW,
+      );
+      await review([rate(front, 'EASY')]);
+      const after = await service.countDueCardsByDeck(
+        testUserId,
+        later(10 * MINUTE),
+      );
+
+      expect(before).toEqual(new Map([[testDeckId, 2]]));
+      expect(after).toEqual(new Map([[testDeckId, 1]]));
+    });
+  });
 });

@@ -761,6 +761,33 @@ describe('MCP (e2e)', () => {
         expect(due.total).toBe(2);
       });
 
+      it('should count the due cards of each deck in list_decks, and one fewer after a review', async () => {
+        interface DeckAnswer {
+          id: string;
+          name: string;
+          dueCards: number;
+        }
+        const dueCardsOf = async (deckId: string) =>
+          toolJson<DeckAnswer[]>(await study.callTool({ name: 'list_decks', arguments: {} })).find(
+            (deck) => deck.id === deckId,
+          )?.dueCards;
+        const empty = await newDeck('Nothing due deck');
+        const deckId = await newDeck('Counted deck');
+        const dog = await addFlashcard(study, deckId, 'el perro', 'the dog');
+        await addFlashcard(study, deckId, 'el gato', 'the cat');
+        const due = toolJson<DueAnswer>(await study.callTool({ name: 'get_due_cards', arguments: { deckId } }));
+
+        expect(await dueCardsOf(empty)).toBe(0);
+        expect(await dueCardsOf(deckId)).toBe(2);
+
+        await study.callTool({
+          name: 'submit_review',
+          arguments: { deckId, cardId: dog, steps: [{ stepId: due.cards[0].steps[0].id, rating: 'GOOD' }] },
+        });
+
+        expect(await dueCardsOf(deckId)).toBe(1);
+      });
+
       it('should list submit_review as a tool that writes', async () => {
         const { tools } = await study.listTools();
         const tool = tools.find((candidate) => candidate.name === 'submit_review');
