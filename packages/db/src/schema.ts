@@ -304,6 +304,20 @@ export const steps = pgTable(
     label: text('label').notNull(),
     // What this step shows, in the shape its type's field_schema describes.
     data: jsonb('data').notNull(),
+
+    // The step's own schedule. Each step is remembered on its own, so each
+    // has its own date; a card's next_review_at is the soonest of its steps'.
+    // Empty dates mean the step has never been reviewed.
+    lastReviewedAt: timestamptz('last_reviewed_at'),
+    nextReviewAt: timestamptz('next_review_at'),
+    lastRating: reviewRatingEnum('last_rating'),
+    fsrsStability: doublePrecision('fsrs_stability').notNull().default(0), // S (days); 0 = new
+    fsrsDifficulty: doublePrecision('fsrs_difficulty').notNull().default(0), // D; 0 = new
+    fsrsState: fsrsStateEnum('fsrs_state').notNull().default('NEW'),
+    fsrsStep: integer('fsrs_step').notNull().default(0), // index in (re)learning
+    fsrsLapses: integer('fsrs_lapses').notNull().default(0), // times forgotten
+    reviewCount: integer('review_count').notNull().default(0),
+
     createdAt: timestamptz('created_at').defaultNow().notNull(),
     updatedAt: timestamptz('updated_at').defaultNow().notNull(),
   },
