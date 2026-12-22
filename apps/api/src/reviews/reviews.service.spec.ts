@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ReviewsService } from './reviews.service';
+import { ReviewRating } from './reviews.dto';
 import { FsrsSchedulerService } from '../fsrs-scheduler/fsrs-scheduler.service';
 import { CardsDao } from '../repositories/cards.dao';
 import { DecksDao } from '../repositories/decks.dao';
@@ -22,8 +23,12 @@ import {
   reviewStepResults,
   steps,
 } from '@repo/db';
-import { Rating } from 'ts-fsrs';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const FIRST_REVIEW = new Date('2025-01-01T12:00:00Z');
+const later = (ms: number) => new Date(FIRST_REVIEW.getTime() + ms);
 
 describe('ReviewsService', () => {
   let service: ReviewsService;
@@ -32,49 +37,96 @@ describe('ReviewsService', () => {
   let testDeckId: string;
   let testCardId: string;
 
+  const insertCard = async (
+    values: Partial<typeof cards.$inferInsert> = {},
+  ) => {
+    const [card] = await db
+      .insert(cards)
+      .values({ userId: testUserId, deckId: testDeckId, ...values })
+      .returning();
+    return card;
+  };
+
+  const insertSteps = async (cardId: string, labels: string[]) => {
+    const versionId = await insertStepTypeVersion(db, {
+      name: `TYPE_${cardId}_${labels.join('_')}`,
+    });
+    return db
+      .insert(steps)
+      .values(
+        labels.map((label, index) => ({
+          cardId,
+          position: index + 1,
+          stepTypeVersionId: versionId,
+          label,
+          data: { text: label },
+        })),
+      )
+      .returning();
+  };
+
+  const stepsOf = (cardId: string) =>
+    db
+      .select()
+      .from(steps)
+      .where(eq(steps.cardId, cardId))
+      .orderBy(asc(steps.position));
+
+  const cardById = async (cardId: string) => {
+    const [card] = await db.select().from(cards).where(eq(cards.id, cardId));
+    return card;
+  };
+
+  const rate = (
+    step: { id: string },
+    rating: ReviewRating,
+    score?: number,
+  ) => ({
+    stepId: step.id,
+    rating,
+    ...(score === undefined ? {} : { score }),
+  });
+
+  const review = (
+    ratings: ReturnType<typeof rate>[],
+    reviewedAt: Date = FIRST_REVIEW,
+    cardId: string = testCardId,
+  ) =>
+    service.reviewCard(
+      testUserId,
+      testDeckId,
+      cardId,
+      { steps: ratings },
+      reviewedAt,
+    );
+
   beforeAll(() => {
     db = getTestDatabase();
   });
 
   beforeEach(async () => {
-    // Clear all tables before each test
     await clearAllTables(db);
 
-    // Create a test user
-    const userResult = await db
+    const [user] = await db
       .insert(users)
-      .values({
-        email: 'test@example.com',
-        name: 'Test User',
-      })
+      .values({ email: 'test@example.com', name: 'Test User' })
       .returning();
-    testUserId = userResult[0].id;
+    testUserId = user.id;
 
-    // Create a test deck with FSRS config
-    const deckResult = await db
+    const [deck] = await db
       .insert(decks)
       .values({
         userId: testUserId,
         name: 'Test Deck',
-        description: 'A test deck for review tests',
         newCardsPerDay: 20,
         reviewCardsPerDay: 100,
         fsrsRequestRetention: 0.9,
       })
       .returning();
-    testDeckId = deckResult[0].id;
+    testDeckId = deck.id;
 
-    // Create a test card (NEW state)
-    const cardResult = await db
-      .insert(cards)
-      .values({
-        userId: testUserId,
-        deckId: testDeckId,
-      })
-      .returning();
-    testCardId = cardResult[0].id;
+    testCardId = (await insertCard()).id;
 
-    // Create testing module with all dependencies
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReviewsService,
@@ -84,587 +136,400 @@ describe('ReviewsService', () => {
         ReviewLogsDao,
         StepsDao,
         ReviewStepResultsDao,
-        {
-          provide: DRIZZLE_DB,
-          useValue: db,
-        },
+        { provide: DRIZZLE_DB, useValue: db },
       ],
     }).compile();
 
     service = module.get<ReviewsService>(ReviewsService);
   });
 
-  describe('reviewCard - Happy Path', () => {
-    // Already failing on main before the monorepo move. Marked so CI can pass; remove `.fails` once the scheduler behaviour is decided.
-    it.fails('should successfully review a new card with Rating.Good', async () => {
-      const reviewTimeString = '2025-01-01T12:00:00-05:00';
-      const reviewTime = new Date(reviewTimeString);
+  describe('reviewCard: the schedule of each step', () => {
+    it('should give a rated step its own schedule', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
 
-      const result = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        reviewTime,
+      await review([rate(front, 'GOOD')]);
+
+      const [step] = await stepsOf(testCardId);
+      expect(step.lastReviewedAt).toEqual(FIRST_REVIEW);
+      expect(step.lastRating).toBe('GOOD');
+      expect(step.reviewCount).toBe(1);
+      expect(step.fsrsStability).toBeGreaterThan(0);
+      expect(step.fsrsDifficulty).toBeGreaterThan(0);
+      expect(['LEARNING', 'REVIEW']).toContain(step.fsrsState);
+      expect(step.nextReviewAt!.getTime()).toBeGreaterThan(
+        FIRST_REVIEW.getTime(),
       );
-
-      // Verify returned card
-      expect(result).toBeDefined();
-      expect(result?.id).toBe(testCardId);
-      expect(result?.lastReviewedAt).toEqual(reviewTime);
-      expect(result?.lastRating).toBe('GOOD');
-      expect(result?.reviewCount).toBe(1);
-
-      // FSRS should have calculated new stability and difficulty
-      expect(result?.fsrsStability).toBeGreaterThan(0);
-      expect(result?.fsrsDifficulty).toBeGreaterThan(0);
-      expect(result?.nextReviewAt).toBeDefined();
-
-      // Verify state transition (NEW -> LEARNING or REVIEW depending on FSRS)
-      expect(['LEARNING', 'REVIEW']).toContain(result?.fsrsState);
-
-      // Verify review log was inserted
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(1);
-      expect(logs[0].userId).toBe(testUserId);
-      expect(logs[0].rating).toBe('GOOD');
-      expect(logs[0].reviewedAt).toEqual(reviewTime);
-      expect(logs[0].stability).toBeGreaterThan(0);
-      expect(logs[0].difficulty).toBeGreaterThan(0);
     });
 
-    it('should successfully review a new card with Rating.Again', async () => {
-      const reviewTimeString = '2025-01-01T12:00:00-05:00';
-      const reviewTime = new Date(reviewTimeString);
+    it.each(['AGAIN', 'HARD', 'GOOD', 'EASY'] as const)(
+      'should record the rating %s on the step',
+      async (rating) => {
+        const [front] = await insertSteps(testCardId, ['Front']);
 
-      const result = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Again,
-        reviewTime,
+        await review([rate(front, rating)]);
+
+        const [step] = await stepsOf(testCardId);
+        expect(step.lastRating).toBe(rating);
+      },
+    );
+
+    it('should move each step by its own rating', async () => {
+      const [yo, nosotros, ellos] = await insertSteps(testCardId, [
+        'yo',
+        'nosotros',
+        'ellos',
+      ]);
+
+      await review([
+        rate(yo, 'EASY'),
+        rate(nosotros, 'GOOD'),
+        rate(ellos, 'AGAIN'),
+      ]);
+
+      const [easy, good, again] = await stepsOf(testCardId);
+      expect(again.nextReviewAt!.getTime()).toBeLessThan(
+        good.nextReviewAt!.getTime(),
       );
-
-      expect(result).toBeDefined();
-      expect(result?.lastRating).toBe('AGAIN');
-      expect(result?.reviewCount).toBe(1);
-      expect(result?.fsrsLapses).toBeGreaterThanOrEqual(0);
-
-      // Verify review log
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(1);
-      expect(logs[0].rating).toBe('AGAIN');
+      expect(good.nextReviewAt!.getTime()).toBeLessThan(
+        easy.nextReviewAt!.getTime(),
+      );
+      expect([easy.lastRating, good.lastRating, again.lastRating]).toEqual([
+        'EASY',
+        'GOOD',
+        'AGAIN',
+      ]);
     });
 
-    it('should successfully review a new card with Rating.Hard', async () => {
-      const reviewTimeString = '2025-01-01T12:00:00-05:00';
-      const reviewTime = new Date(reviewTimeString);
+    it('should change only the steps that were rated', async () => {
+      const [yo, ellos] = await insertSteps(testCardId, ['yo', 'ellos']);
+      await review([rate(yo, 'EASY'), rate(ellos, 'AGAIN')]);
+      const [yoBefore] = await stepsOf(testCardId);
 
-      const result = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Hard,
-        reviewTime,
-      );
+      // Only "ellos" is due ten minutes later.
+      await review([rate(ellos, 'GOOD')], later(10 * MINUTE));
 
-      expect(result).toBeDefined();
-      expect(result?.lastRating).toBe('HARD');
-      expect(result?.reviewCount).toBe(1);
-
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(1);
-      expect(logs[0].rating).toBe('HARD');
+      const [yoAfter, ellosAfter] = await stepsOf(testCardId);
+      expect(yoAfter).toEqual(yoBefore);
+      expect(ellosAfter.reviewCount).toBe(2);
+      expect(ellosAfter.lastRating).toBe('GOOD');
     });
 
-    it('should successfully review a new card with Rating.Easy', async () => {
-      const reviewTimeString = '2025-01-01T12:00:00-05:00';
-      const reviewTime = new Date(reviewTimeString);
+    it('should count every review of a step', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
 
-      const result = await service.reviewCard(
+      await review([rate(front, 'GOOD')]);
+      await review([rate(front, 'GOOD')], later(DAY));
+      await review([rate(front, 'GOOD')], later(30 * DAY));
+
+      const [step] = await stepsOf(testCardId);
+      expect(step.reviewCount).toBe(3);
+      expect(step.lastReviewedAt).toEqual(later(30 * DAY));
+    });
+
+    it('should count a lapse when a learned step is forgotten', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      await review([rate(front, 'EASY')]);
+
+      await review([rate(front, 'AGAIN')], later(60 * DAY));
+
+      const [step] = await stepsOf(testCardId);
+      expect(step.fsrsLapses).toBe(1);
+      expect(step.fsrsState).toBe('RELEARNING');
+    });
+
+    it("should use the deck's target retention", async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      const [strictDeck] = await db
+        .insert(decks)
+        .values({
+          userId: testUserId,
+          name: 'Strict',
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
+          fsrsRequestRetention: 0.97,
+        })
+        .returning();
+      const strictCard = await insertCard({ deckId: strictDeck.id });
+      const [strictFront] = await insertSteps(strictCard.id, ['Strict front']);
+
+      await review([rate(front, 'EASY')]);
+      await service.reviewCard(
         testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Easy,
-        reviewTime,
+        strictDeck.id,
+        strictCard.id,
+        { steps: [rate(strictFront, 'EASY')] },
+        FIRST_REVIEW,
       );
 
-      expect(result).toBeDefined();
-      expect(result?.lastRating).toBe('EASY');
-      expect(result?.reviewCount).toBe(1);
-
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(1);
-      expect(logs[0].rating).toBe('EASY');
+      const [relaxed] = await stepsOf(testCardId);
+      const [strict] = await stepsOf(strictCard.id);
+      expect(strict.nextReviewAt!.getTime()).toBeLessThan(
+        relaxed.nextReviewAt!.getTime(),
+      );
     });
   });
 
-  describe('reviewCard - Error Cases', () => {
-    it('should throw NotFoundException when deck does not exist', async () => {
-      const fakeDeckId = '00000000-0000-0000-0000-000000000000';
+  describe("reviewCard: the card's date and result", () => {
+    it("should set the card's date to the soonest of its steps' dates", async () => {
+      const [yo, ellos] = await insertSteps(testCardId, ['yo', 'ellos']);
+
+      const result = await review([rate(yo, 'EASY'), rate(ellos, 'AGAIN')]);
+
+      const [, again] = await stepsOf(testCardId);
+      const card = await cardById(testCardId);
+      expect(card.nextReviewAt).toEqual(again.nextReviewAt);
+      expect(result.card.nextReviewAt).toEqual(again.nextReviewAt);
+    });
+
+    it("should leave the card's date empty while one of its steps has never been reviewed", async () => {
+      const [yo] = await insertSteps(testCardId, ['yo', 'ellos']);
+
+      await review([rate(yo, 'GOOD')]);
+
+      const [, never] = await stepsOf(testCardId);
+      const card = await cardById(testCardId);
+      expect(never.nextReviewAt).toBeNull();
+      expect(never.reviewCount).toBe(0);
+      expect(card.nextReviewAt).toBeNull();
+    });
+
+    it("should record the lowest rating as the card's result", async () => {
+      const [yo, nosotros, ellos] = await insertSteps(testCardId, [
+        'yo',
+        'nosotros',
+        'ellos',
+      ]);
+
+      await review([
+        rate(yo, 'EASY'),
+        rate(nosotros, 'HARD'),
+        rate(ellos, 'GOOD'),
+      ]);
+
+      const card = await cardById(testCardId);
+      const [log] = await db.select().from(reviewLogs);
+      expect(card.lastRating).toBe('HARD');
+      expect(card.lastReviewedAt).toEqual(FIRST_REVIEW);
+      expect(card.reviewCount).toBe(1);
+      expect(log.rating).toBe('HARD');
+    });
+
+    it('should return the card with all of its steps, in order', async () => {
+      const [yo] = await insertSteps(testCardId, ['yo', 'ellos']);
+
+      const result = await review([rate(yo, 'GOOD')]);
+
+      expect(result.card.id).toBe(testCardId);
+      expect(result.steps.map((step) => step.label)).toEqual(['yo', 'ellos']);
+      expect(result.steps[0].lastRating).toBe('GOOD');
+      expect(result.steps[1].lastRating).toBeNull();
+    });
+  });
+
+  describe('reviewCard: what is recorded', () => {
+    it('should write one review log for the review', async () => {
+      const [yo, ellos] = await insertSteps(testCardId, ['yo', 'ellos']);
+
+      await review([rate(yo, 'GOOD'), rate(ellos, 'GOOD')]);
+
+      const logs = await db.select().from(reviewLogs);
+      expect(logs).toHaveLength(1);
+      expect(logs[0].cardId).toBe(testCardId);
+      expect(logs[0].userId).toBe(testUserId);
+      expect(logs[0].reviewedAt).toEqual(FIRST_REVIEW);
+    });
+
+    it('should write one result for each rated step, with its rating and score', async () => {
+      const [yo, nosotros, ellos] = await insertSteps(testCardId, [
+        'yo',
+        'nosotros',
+        'ellos',
+      ]);
+
+      await review([rate(yo, 'GOOD', 1), rate(ellos, 'AGAIN', 0.25)]);
+
+      const [log] = await db.select().from(reviewLogs);
+      const results = await db.select().from(reviewStepResults);
+      const byStepId = new Map(
+        results.map((result) => [result.stepId, result]),
+      );
+      expect(results).toHaveLength(2);
+      expect(results.every((result) => result.reviewLogId === log.id)).toBe(
+        true,
+      );
+      expect(byStepId.get(yo.id)).toMatchObject({
+        rating: 'GOOD',
+        score: 1,
+        outcome: 'PASSED',
+      });
+      expect(byStepId.get(ellos.id)).toMatchObject({
+        rating: 'AGAIN',
+        score: 0.25,
+        outcome: 'FAILED',
+      });
+      expect(byStepId.has(nosotros.id)).toBe(false);
+    });
+
+    it("should leave the review log's old card schedule fields empty", async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      await review([rate(front, 'GOOD')]);
+
+      const [log] = await db.select().from(reviewLogs);
+      expect(log).toMatchObject({
+        state: null,
+        dueAt: null,
+        stability: null,
+        difficulty: null,
+        elapsedDays: null,
+        lastElapsedDays: null,
+        scheduledDays: null,
+        learningStep: null,
+      });
+    });
+
+    it('should leave the score empty when the step reported none', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      await review([rate(front, 'HARD')]);
+
+      const [result] = await db.select().from(reviewStepResults);
+      expect(result.score).toBeNull();
+      expect(result.outcome).toBe('PASSED');
+    });
+  });
+
+  describe('reviewCard: what is refused', () => {
+    it('should throw NotFoundException when the deck does not exist', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
 
       await expect(
         service.reviewCard(
           testUserId,
-          fakeDeckId,
+          '00000000-0000-0000-0000-000000000000',
           testCardId,
-          Rating.Good,
-          new Date(),
+          { steps: [rate(front, 'GOOD')] },
         ),
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('should throw NotFoundException when deck belongs to different user', async () => {
-      // Create another user
-      const otherUser = await db
+    it("should throw NotFoundException for another user's deck and card", async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      const [stranger] = await db
         .insert(users)
-        .values({
-          email: 'other@example.com',
-          name: 'Other User',
-        })
+        .values({ email: 'other@example.com', name: 'Other User' })
         .returning();
 
       await expect(
-        service.reviewCard(
-          otherUser[0].id,
-          testDeckId,
-          testCardId,
-          Rating.Good,
-          new Date(),
-        ),
+        service.reviewCard(stranger.id, testDeckId, testCardId, {
+          steps: [rate(front, 'GOOD')],
+        }),
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('should throw NotFoundException when card does not exist', async () => {
-      const fakeCardId = '00000000-0000-0000-0000-000000000000';
+    it('should throw NotFoundException when the card does not exist', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
 
       await expect(
-        service.reviewCard(
-          testUserId,
-          testDeckId,
-          fakeCardId,
-          Rating.Good,
-          new Date(),
+        review(
+          [rate(front, 'GOOD')],
+          FIRST_REVIEW,
+          '00000000-0000-0000-0000-000000000000',
         ),
       ).rejects.toThrow(NotFoundException);
     });
 
     it('should throw NotFoundException when the card was deleted', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
       await db
         .update(cards)
         .set({ deletedAt: new Date() })
         .where(eq(cards.id, testCardId));
 
-      await expect(
-        service.reviewCard(testUserId, testDeckId, testCardId, Rating.Good),
-      ).rejects.toThrow(NotFoundException);
+      await expect(review([rate(front, 'GOOD')])).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
-    it('should throw NotFoundException when card belongs to different deck', async () => {
-      // Create another deck
-      const otherDeck = await db
+    it('should throw NotFoundException when the card is in another deck', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      const [otherDeck] = await db
         .insert(decks)
         .values({
           userId: testUserId,
           name: 'Other Deck',
-          newCardsPerDay: 10,
-          reviewCardsPerDay: 50,
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
         })
         .returning();
 
       await expect(
-        service.reviewCard(
-          testUserId,
-          otherDeck[0].id,
-          testCardId,
-          Rating.Good,
-          new Date(),
-        ),
+        service.reviewCard(testUserId, otherDeck.id, testCardId, {
+          steps: [rate(front, 'GOOD')],
+        }),
       ).rejects.toThrow(NotFoundException);
     });
-  });
 
-  describe('reviewCard - State Transitions', () => {
-    it('should handle multiple sequential reviews correctly', async () => {
-      const firstReviewTimeString = '2025-01-01T12:00:00-05:00';
-      const firstReviewTime = new Date(firstReviewTimeString);
-      const secondReviewTimeString = '2025-01-02T12:00:00-05:00';
-      const secondReviewTime = new Date(secondReviewTimeString);
-      const thirdReviewTimeString = '2025-01-05T12:00:00-05:00';
-      const thirdReviewTime = new Date(thirdReviewTimeString);
+    it('should refuse ratings that are not in the right shape', async () => {
+      await insertSteps(testCardId, ['Front']);
 
-      // First review (NEW -> LEARNING/REVIEW)
-      const firstResult = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        firstReviewTime,
-      );
-
-      expect(firstResult?.reviewCount).toBe(1);
-      expect(firstResult?.lastReviewedAt).toEqual(firstReviewTime);
-
-      // Second review
-      const secondResult = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        secondReviewTime,
-      );
-
-      expect(secondResult?.reviewCount).toBe(2);
-      expect(secondResult?.lastReviewedAt).toEqual(secondReviewTime);
-      // expect(secondResult?.fsrsStability).toBeGreaterThan(
-      //   firstResult?.fsrsStability || 0,
-      // );
-
-      // Third review
-      const thirdResult = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        thirdReviewTime,
-      );
-
-      expect(thirdResult?.reviewCount).toBe(3);
-      expect(thirdResult?.lastReviewedAt).toEqual(thirdReviewTime);
-
-      // Verify all three review logs were created
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(3);
-      expect(logs[0].reviewedAt).toEqual(firstReviewTime);
-      expect(logs[1].reviewedAt).toEqual(secondReviewTime);
-      expect(logs[2].reviewedAt).toEqual(thirdReviewTime);
-    });
-
-    it('should track lapses when card is failed', async () => {
-      const firstReviewTimeString = '2025-01-01T12:00:00-05:00';
-      const firstReviewTime = new Date(firstReviewTimeString);
-      const secondReviewTimeString = '2025-01-02T12:00:00-05:00';
-      const secondReviewTime = new Date(secondReviewTimeString);
-
-      // First review with Good
-      await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        firstReviewTime,
-      );
-
-      // Second review with Again (fail)
-      const result = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Again,
-        secondReviewTime,
-      );
-
-      // FSRS might increment lapses on failure
-      expect(result?.fsrsLapses).toBeGreaterThanOrEqual(0);
-      expect(result?.reviewCount).toBe(2);
-    });
-  });
-
-  describe('reviewCard - Transaction Verification', () => {
-    it('should atomically update card and insert review log', async () => {
-      const reviewTimeString = '2025-01-01T12:00:00-05:00';
-      const reviewTime = new Date(reviewTimeString);
-
-      await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        reviewTime,
-      );
-
-      // Verify card was updated
-      const updatedCard = await db
-        .select()
-        .from(cards)
-        .where(eq(cards.id, testCardId))
-        .limit(1);
-
-      expect(updatedCard).toHaveLength(1);
-      expect(updatedCard[0].lastReviewedAt).toEqual(reviewTime);
-      expect(updatedCard[0].reviewCount).toBe(1);
-
-      // Verify review log was inserted
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(1);
-      expect(logs[0].cardId).toBe(testCardId);
-      expect(logs[0].userId).toBe(testUserId);
-
-      // Both operations should have succeeded together
-      expect(updatedCard[0].reviewCount).toBe(logs.length);
-    });
-  });
-
-  describe('reviewCard - Custom Review Time', () => {
-    it('should handle custom reviewedAt timestamp correctly', async () => {
-      const customTimeString = '2024-12-15T08:30:00-05:00';
-      const customTime = new Date(customTimeString);
-
-      const result = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        customTime,
-      );
-
-      expect(result?.lastReviewedAt).toEqual(customTime);
-
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs[0].reviewedAt).toEqual(customTime);
-    });
-
-    it('should calculate elapsed_days correctly for sequential reviews', async () => {
-      const firstReviewString = '2025-01-01T12:00:00-05:00';
-      const firstReview = new Date(firstReviewString);
-      const secondReviewString = '2025-01-05T12:00:00-05:00'; // 4 days later
-      const secondReview = new Date(secondReviewString);
-
-      // First review
-      await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        firstReview,
-      );
-
-      // Second review (4 days later)
-      await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Good,
-        secondReview,
-      );
-
-      const logs = await db
-        .select()
-        .from(reviewLogs)
-        .where(eq(reviewLogs.cardId, testCardId));
-
-      expect(logs).toHaveLength(2);
-
-      // First review should have 0 elapsed days (new card)
-      expect(logs[0].elapsedDays).toBe(0);
-
-      // Second review should reflect the 4-day gap
-      expect(logs[1].elapsedDays).toBeGreaterThan(0);
-    });
-  });
-
-  describe('reviewCard - Step Results', () => {
-    const insertSteps = async (cardId: string, labels: string[]) => {
-      const versionId = await insertStepTypeVersion(db);
-      return db
-        .insert(steps)
-        .values(
-          labels.map((label, index) => ({
-            cardId,
-            position: index + 1,
-            stepTypeVersionId: versionId,
-            label,
-            data: { text: label },
-          })),
-        )
-        .returning();
-    };
-
-    it('should record every step as passed when none is missed', async () => {
-      const cardSteps = await insertSteps(testCardId, ['Meaning', 'Sentence']);
-
-      await service.reviewCard(testUserId, testDeckId, testCardId, Rating.Good);
-
-      const results = await db.select().from(reviewStepResults);
-      expect(results).toHaveLength(2);
-      expect(results.map((r) => r.stepId).sort()).toEqual(
-        cardSteps.map((step) => step.id).sort(),
-      );
-      expect(results.every((r) => r.outcome === 'PASSED')).toBe(true);
-    });
-
-    it('should record missed steps as failed and the rest as passed', async () => {
-      const [pronunciation, meaning] = await insertSteps(testCardId, [
-        'Pronunciation',
-        'Meaning',
-      ]);
-
-      await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Again,
-        new Date(),
-        [pronunciation.id],
-      );
-
-      const results = await db.select().from(reviewStepResults);
-      const outcomeByStepId = new Map(
-        results.map((r) => [r.stepId, r.outcome]),
-      );
-      expect(outcomeByStepId.get(pronunciation.id)).toBe('FAILED');
-      expect(outcomeByStepId.get(meaning.id)).toBe('PASSED');
-    });
-
-    it('should link each result to the review log it belongs to', async () => {
-      await insertSteps(testCardId, ['Meaning']);
-
-      await service.reviewCard(testUserId, testDeckId, testCardId, Rating.Good);
-
-      const logs = await db.select().from(reviewLogs);
-      const results = await db.select().from(reviewStepResults);
-      expect(logs).toHaveLength(1);
-      expect(results[0].reviewLogId).toBe(logs[0].id);
-    });
-
-    it('should not let missed steps change the schedule', async () => {
-      const [onlyStep] = await insertSteps(testCardId, ['Meaning']);
-      const reviewTime = new Date('2025-01-01T12:00:00Z');
-
-      const [otherCard] = await db
-        .insert(cards)
-        .values({ userId: testUserId, deckId: testDeckId })
-        .returning();
-
-      const withMiss = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Hard,
-        reviewTime,
-        [onlyStep.id],
-      );
-      const withoutMiss = await service.reviewCard(
-        testUserId,
-        testDeckId,
-        otherCard.id,
-        Rating.Hard,
-        reviewTime,
-      );
-
-      expect(withMiss?.nextReviewAt).toEqual(withoutMiss?.nextReviewAt);
-      expect(withMiss?.fsrsStability).toBe(withoutMiss?.fsrsStability);
-    });
-
-    it('should reject missed step ids that are not UUIDs', async () => {
       await expect(
-        service.reviewCard(
-          testUserId,
-          testDeckId,
-          testCardId,
-          Rating.Again,
-          new Date(),
-          ['not-a-uuid'],
-        ),
+        service.reviewCard(testUserId, testDeckId, testCardId, {
+          steps: [],
+        }),
       ).rejects.toThrow(BadRequestException);
     });
 
-    it('should reject missed step ids that are not an array', async () => {
+    it('should refuse a step of another card, and write nothing', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      const otherCard = await insertCard();
+      const [elsewhere] = await insertSteps(otherCard.id, ['Elsewhere']);
+
       await expect(
-        service.reviewCard(
-          testUserId,
-          testDeckId,
-          testCardId,
-          Rating.Again,
-          new Date(),
-          5 as never,
+        review([rate(front, 'GOOD'), rate(elsewhere, 'GOOD')]),
+      ).rejects.toThrow(
+        new BadRequestException(
+          `Step ${elsewhere.id} does not belong to this card`,
         ),
-      ).rejects.toThrow(BadRequestException);
-    });
-
-    it('should count a step once when its id is sent twice', async () => {
-      const [onlyStep] = await insertSteps(testCardId, ['Meaning']);
-
-      await service.reviewCard(
-        testUserId,
-        testDeckId,
-        testCardId,
-        Rating.Again,
-        new Date(),
-        [onlyStep.id, onlyStep.id],
       );
 
-      const results = await db.select().from(reviewStepResults);
-      expect(results).toHaveLength(1);
-      expect(results[0].outcome).toBe('FAILED');
-    });
-
-    it('should record both reviews when two arrive at once', async () => {
-      await insertSteps(testCardId, ['Meaning']);
-
-      await Promise.all([
-        service.reviewCard(testUserId, testDeckId, testCardId, Rating.Good),
-        service.reviewCard(testUserId, testDeckId, testCardId, Rating.Good),
-      ]);
-
-      expect(await db.select().from(reviewLogs)).toHaveLength(2);
-      expect(await db.select().from(reviewStepResults)).toHaveLength(2);
-      const [card] = await db
-        .select()
-        .from(cards)
-        .where(eq(cards.id, testCardId));
-      expect(card.reviewCount).toBe(2);
-    });
-
-    it('should reject a missed step that belongs to another card', async () => {
-      const [otherCard] = await db
-        .insert(cards)
-        .values({ userId: testUserId, deckId: testDeckId })
-        .returning();
-      const [foreignStep] = await insertSteps(otherCard.id, ['Elsewhere']);
-
-      await expect(
-        service.reviewCard(
-          testUserId,
-          testDeckId,
-          testCardId,
-          Rating.Again,
-          new Date(),
-          [foreignStep.id],
-        ),
-      ).rejects.toThrow(BadRequestException);
-
-      // Nothing was written
+      const [untouched] = await stepsOf(testCardId);
+      expect(untouched.reviewCount).toBe(0);
       expect(await db.select().from(reviewLogs)).toHaveLength(0);
       expect(await db.select().from(reviewStepResults)).toHaveLength(0);
+    });
+
+    it('should refuse a step that is not due yet, and write nothing', async () => {
+      const [yo, ellos] = await insertSteps(testCardId, ['yo', 'ellos']);
+      await review([rate(yo, 'EASY'), rate(ellos, 'AGAIN')]);
+
+      // Ten minutes on, "ellos" is due again and "yo" is not.
+      await expect(
+        review([rate(yo, 'GOOD'), rate(ellos, 'GOOD')], later(10 * MINUTE)),
+      ).rejects.toThrow(
+        new BadRequestException(`Step ${yo.id} is not due yet`),
+      );
+
+      const [, ellosAfter] = await stepsOf(testCardId);
+      expect(ellosAfter.reviewCount).toBe(1);
+      expect(await db.select().from(reviewLogs)).toHaveLength(1);
+    });
+
+    it('should save one review when the same one arrives twice at once', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      const outcomes = await Promise.allSettled([
+        review([rate(front, 'GOOD')]),
+        review([rate(front, 'GOOD')]),
+      ]);
+
+      expect(outcomes.map((outcome) => outcome.status).sort()).toEqual([
+        'fulfilled',
+        'rejected',
+      ]);
+      expect(await db.select().from(reviewLogs)).toHaveLength(1);
+      const [step] = await stepsOf(testCardId);
+      expect(step.reviewCount).toBe(1);
     });
   });
 });

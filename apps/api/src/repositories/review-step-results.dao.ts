@@ -11,6 +11,10 @@ export interface ReviewStepResultInsert {
   reviewLogId: string;
   stepId: string;
   outcome: StepOutcome;
+  // The rating the user chose for this step.
+  rating: NonNullable<ReviewStepResult['rating']>;
+  // What the step's code reported, if anything.
+  score?: number | null;
 }
 
 @Injectable()

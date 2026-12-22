@@ -1,0 +1,33 @@
+import { z } from 'zod';
+import { MAX_STEPS_PER_CARD } from '../cards/steps.validation';
+
+/** The four answers a user can give, from forgotten to effortless. */
+export const REVIEW_RATINGS = ['AGAIN', 'HARD', 'GOOD', 'EASY'] as const;
+export type ReviewRating = (typeof REVIEW_RATINGS)[number];
+
+const stepRatingSchema = z.object({
+  stepId: z.uuid(),
+  // The user's own answer to "how well did you know this step?".
+  rating: z.enum(REVIEW_RATINGS),
+  // What the step's code reported, from 0 (wrong) to 1 (right). Only a
+  // suggestion for the rating; it is recorded and never moves the schedule.
+  score: z.number().min(0).max(1).optional(),
+});
+
+// Unknown properties are dropped, so a client cannot set a date or an owner.
+export const reviewCardSchema = z.object({
+  // One rating for each step the user was asked. Steps shown only as notes
+  // are left out.
+  steps: z
+    .array(stepRatingSchema)
+    .min(1)
+    .max(MAX_STEPS_PER_CARD)
+    .refine(
+      (ratings) =>
+        new Set(ratings.map((rating) => rating.stepId)).size === ratings.length,
+      'each step may be rated once',
+    ),
+});
+
+export type StepRatingDto = z.infer<typeof stepRatingSchema>;
+export type ReviewCardDto = z.infer<typeof reviewCardSchema>;
