@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DRIZZLE_DB } from '../db/database.module';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { cards } from '@repo/db';
-import { eq, and, count, desc, isNull, sql } from 'drizzle-orm';
+import { eq, and, asc, count, desc, isNull, lte, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 export interface InsertCardInput {
@@ -209,6 +209,50 @@ export class CardsDao {
           isNull(cards.deletedAt),
         ),
       );
+
+    return row.total;
+  }
+
+  /**
+   * A deck's live cards with something to ask at `now`: those whose date has
+   * come, and those with an empty date, which hold a step nobody has reviewed.
+   */
+  private dueIn(deckId: string, userId: string, now: Date) {
+    return and(
+      eq(cards.deckId, deckId),
+      eq(cards.userId, userId),
+      isNull(cards.deletedAt),
+      or(isNull(cards.nextReviewAt), lte(cards.nextReviewAt, now)),
+    );
+  }
+
+  /**
+   * The cards of a deck that are due at `now`, at most `limit`: the longest
+   * overdue first, then the never-reviewed ones, oldest first.
+   */
+  async getDueCards(deckId: string, userId: string, now: Date, limit: number) {
+    return (
+      this.db
+        .select()
+        .from(cards)
+        .where(this.dueIn(deckId, userId, now))
+        // Postgres sorts empty dates last when ascending. Ids are UUID v7,
+        // so among equals the id is creation order.
+        .orderBy(asc(cards.nextReviewAt), asc(cards.id))
+        .limit(limit)
+    );
+  }
+
+  /** How many cards of a deck are due at `now`. */
+  async countDueCards(
+    deckId: string,
+    userId: string,
+    now: Date,
+  ): Promise<number> {
+    const [row] = await this.db
+      .select({ total: count() })
+      .from(cards)
+      .where(this.dueIn(deckId, userId, now));
 
     return row.total;
   }

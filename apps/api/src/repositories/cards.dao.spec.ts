@@ -512,7 +512,9 @@ describe('CardsDao', () => {
         .values({ email: 'other@example.com' })
         .returning();
 
-      const rows = await dao.getCardsPage(testDeckId, testUserId, { limit: 10 });
+      const rows = await dao.getCardsPage(testDeckId, testUserId, {
+        limit: 10,
+      });
 
       expect(idsOf(rows)).toEqual(newestFirst.slice(1));
       expect(await dao.countCards(testDeckId, testUserId)).toBe(4);
@@ -563,6 +565,110 @@ describe('CardsDao', () => {
         });
         expect(rows).toEqual([]);
       }
+    });
+  });
+
+  describe('getDueCards and countDueCards', () => {
+    const NOW = new Date('2026-01-10T12:00:00Z');
+    const hoursFromNow = (hours: number) =>
+      new Date(NOW.getTime() + hours * 60 * 60 * 1000);
+
+    const insertCardDue = async (
+      nextReviewAt: Date | null,
+      values: Partial<typeof cards.$inferInsert> = {},
+    ) => {
+      const [card] = await db
+        .insert(cards)
+        .values({
+          userId: testUserId,
+          deckId: testDeckId,
+          nextReviewAt,
+          ...values,
+        })
+        .returning();
+      return card;
+    };
+
+    it('should return cards whose date has come and cards never reviewed', async () => {
+      const overdue = await insertCardDue(hoursFromNow(-5));
+      const dueNow = await insertCardDue(NOW);
+      const fresh = await insertCardDue(null);
+      await insertCardDue(hoursFromNow(1));
+
+      const due = await dao.getDueCards(testDeckId, testUserId, NOW, 10);
+
+      expect(due.map((card) => card.id)).toEqual([
+        overdue.id,
+        dueNow.id,
+        fresh.id,
+      ]);
+      expect(await dao.countDueCards(testDeckId, testUserId, NOW)).toBe(3);
+    });
+
+    it('should put the longest overdue first and never-reviewed cards last, oldest first', async () => {
+      const firstNew = await insertCardDue(null);
+      const secondNew = await insertCardDue(null);
+      const slightlyLate = await insertCardDue(hoursFromNow(-1));
+      const veryLate = await insertCardDue(hoursFromNow(-48));
+
+      const due = await dao.getDueCards(testDeckId, testUserId, NOW, 10);
+
+      expect(due.map((card) => card.id)).toEqual([
+        veryLate.id,
+        slightlyLate.id,
+        firstNew.id,
+        secondNew.id,
+      ]);
+    });
+
+    it('should return no more than the limit, and still count them all', async () => {
+      await insertCardDue(hoursFromNow(-3));
+      await insertCardDue(hoursFromNow(-2));
+      await insertCardDue(hoursFromNow(-1));
+
+      const due = await dao.getDueCards(testDeckId, testUserId, NOW, 2);
+
+      expect(due).toHaveLength(2);
+      expect(await dao.countDueCards(testDeckId, testUserId, NOW)).toBe(3);
+    });
+
+    it('should leave out deleted cards, other decks and other users', async () => {
+      const [otherDeck] = await db
+        .insert(decks)
+        .values({
+          userId: testUserId,
+          name: 'Other deck',
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
+        })
+        .returning();
+      const [otherUser] = await db
+        .insert(users)
+        .values({ email: 'other@example.com', name: 'Other User' })
+        .returning();
+      const mine = await insertCardDue(null);
+      await insertCardDue(null, { deletedAt: NOW });
+      await insertCardDue(null, { deckId: otherDeck.id });
+
+      expect(
+        (await dao.getDueCards(testDeckId, testUserId, NOW, 10)).map(
+          (card) => card.id,
+        ),
+      ).toEqual([mine.id]);
+      expect(await dao.countDueCards(testDeckId, testUserId, NOW)).toBe(1);
+      expect(await dao.getDueCards(testDeckId, otherUser.id, NOW, 10)).toEqual(
+        [],
+      );
+      expect(await dao.countDueCards(testDeckId, otherUser.id, NOW)).toBe(0);
+    });
+
+    it('should return nothing for a deck with nothing due', async () => {
+      await insertCardDue(hoursFromNow(24));
+
+      expect(await dao.getDueCards(testDeckId, testUserId, NOW, 10)).toEqual(
+        [],
+      );
+      expect(await dao.countDueCards(testDeckId, testUserId, NOW)).toBe(0);
     });
   });
 });

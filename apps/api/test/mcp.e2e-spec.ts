@@ -349,7 +349,7 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the thirteen tools with titles and hints', async () => {
+    it('should list the fourteen tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
@@ -357,6 +357,7 @@ describe('MCP (e2e)', () => {
         'create_step_type',
         'create_step_type_version',
         'get_card',
+        'get_due_cards',
         'get_step_type_version',
         'list_card_templates',
         'list_cards',
@@ -680,6 +681,83 @@ describe('MCP (e2e)', () => {
         });
 
         expect(toolErrorText(result)).toBe('Card not found');
+      });
+    });
+
+    describe('Studying', () => {
+      interface DueAnswer {
+        deck: { id: string; name: string };
+        cards: {
+          id: string;
+          deckId: string;
+          steps: { id: string; position: number; label: string; data: unknown; show: string }[];
+        }[];
+        total: number;
+      }
+      const newDeck = async (name: string) =>
+        toolJson<{ id: string }>(await client.callTool({ name: 'create_deck', arguments: { name } })).id;
+
+      it('should list get_due_cards as a tool that only reads', async () => {
+        const { tools } = await client.listTools();
+        const tool = tools.find((candidate) => candidate.name === 'get_due_cards');
+
+        expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+        expect(tool?.inputSchema.required).toEqual(['deckId']);
+      });
+
+      it('should return the due cards of a deck with every step of a new card to ask', async () => {
+        const deckId = await newDeck('Due deck');
+        const first = await addFlashcard(client, deckId, 'el perro', 'the dog');
+        const second = await addFlashcard(client, deckId, 'el gato', 'the cat');
+
+        const due = toolJson<DueAnswer>(
+          await client.callTool({ name: 'get_due_cards', arguments: { deckId } }),
+        );
+
+        expect(due.deck).toEqual({ id: deckId, name: 'Due deck' });
+        expect(due.total).toBe(2);
+        // Never reviewed, so oldest first.
+        expect(due.cards.map((card) => card.id)).toEqual([first, second]);
+        expect(due.cards[0].steps).toEqual([
+          {
+            id: expect.any(String),
+            position: 1,
+            label: 'Flashcard',
+            stepTypeVersionId: await flashcardVersion(),
+            data: { front: 'el perro', back: 'the dog' },
+            show: 'ask',
+          },
+        ]);
+        // Scheduling and ownership columns are not part of the answer.
+        expect(due.cards[0]).not.toHaveProperty('userId');
+        expect(due.cards[0].steps[0]).not.toHaveProperty('fsrsStability');
+      });
+
+      it('should return no more cards than the limit', async () => {
+        const deckId = await newDeck('Limited due deck');
+        await addFlashcard(client, deckId, 'uno', 'one');
+        await addFlashcard(client, deckId, 'dos', 'two');
+
+        const due = toolJson<DueAnswer>(
+          await client.callTool({ name: 'get_due_cards', arguments: { deckId, limit: 1 } }),
+        );
+
+        expect(due.cards).toHaveLength(1);
+        expect(due.total).toBe(2);
+      });
+
+      it("should refuse a deck that is not the user's, and a limit that is too large", async () => {
+        const notMine = await client.callTool({
+          name: 'get_due_cards',
+          arguments: { deckId: await someoneElsesDeck() },
+        });
+        const tooMany = await client.callTool({
+          name: 'get_due_cards',
+          arguments: { deckId: await newDeck('Too many'), limit: 51 },
+        });
+
+        expect(toolErrorText(notMine)).toBe('Deck not found');
+        expect(tooMany.isError).toBe(true);
       });
     });
 

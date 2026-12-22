@@ -614,4 +614,121 @@ describe('ReviewsService', () => {
       expect(step.reviewCount).toBe(1);
     });
   });
+
+  describe('findDueCards', () => {
+    const dueAt = (at: Date, limit = 10) =>
+      service.findDueCards(testUserId, testDeckId, limit, at);
+
+    it('should ask every step of a card nobody has reviewed', async () => {
+      await insertSteps(testCardId, ['yo', 'ellos']);
+
+      const due = await dueAt(FIRST_REVIEW);
+
+      expect(due.total).toBe(1);
+      expect(due.deck).toEqual({ id: testDeckId, name: 'Test Deck' });
+      expect(due.cards).toHaveLength(1);
+      expect(due.cards[0].id).toBe(testCardId);
+      expect(due.cards[0].steps.map((step) => [step.label, step.show])).toEqual(
+        [
+          ['yo', 'ask'],
+          ['ellos', 'ask'],
+        ],
+      );
+    });
+
+    it('should ask the step that is due and show the others as notes', async () => {
+      const [yo, nosotros, ellos] = await insertSteps(testCardId, [
+        'yo',
+        'nosotros',
+        'ellos',
+      ]);
+      await review([
+        rate(yo, 'EASY'),
+        rate(nosotros, 'EASY'),
+        rate(ellos, 'AGAIN'),
+      ]);
+
+      // Ten minutes on, only "ellos" has come back.
+      const due = await dueAt(later(10 * MINUTE));
+
+      expect(due.cards).toHaveLength(1);
+      expect(due.cards[0].steps.map((step) => [step.label, step.show])).toEqual(
+        [
+          ['yo', 'note'],
+          ['nosotros', 'note'],
+          ['ellos', 'ask'],
+        ],
+      );
+    });
+
+    it('should return what a step needs to be drawn, and nothing about its owner', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      const due = await dueAt(FIRST_REVIEW);
+
+      expect(due.cards[0]).toEqual({
+        id: testCardId,
+        deckId: testDeckId,
+        steps: [
+          {
+            id: front.id,
+            position: 1,
+            label: 'Front',
+            stepTypeVersionId: front.stepTypeVersionId,
+            data: { text: 'Front' },
+            show: 'ask',
+          },
+        ],
+      });
+    });
+
+    it('should leave out a card with nothing due', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      await review([rate(front, 'EASY')]);
+
+      const due = await dueAt(later(10 * MINUTE));
+
+      expect(due.cards).toEqual([]);
+      expect(due.total).toBe(0);
+    });
+
+    it('should bring a card back once its soonest step is due', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      await review([rate(front, 'GOOD')]);
+
+      expect((await dueAt(later(9 * MINUTE))).cards).toEqual([]);
+      expect((await dueAt(later(10 * MINUTE))).cards).toHaveLength(1);
+    });
+
+    it('should return no more cards than asked for, and say how many are due', async () => {
+      await insertSteps(testCardId, ['First']);
+      const second = await insertCard();
+      await insertSteps(second.id, ['Second']);
+      const third = await insertCard();
+      await insertSteps(third.id, ['Third']);
+
+      const due = await dueAt(FIRST_REVIEW, 2);
+
+      expect(due.cards).toHaveLength(2);
+      expect(due.total).toBe(3);
+    });
+
+    it("should throw NotFoundException for a deck that is not the user's", async () => {
+      const [stranger] = await db
+        .insert(users)
+        .values({ email: 'other@example.com', name: 'Other User' })
+        .returning();
+
+      await expect(
+        service.findDueCards(stranger.id, testDeckId, 10),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.findDueCards(
+          testUserId,
+          '00000000-0000-0000-0000-000000000000',
+          10,
+        ),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
 });
