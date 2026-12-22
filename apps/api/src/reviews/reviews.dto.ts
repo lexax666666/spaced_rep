@@ -53,3 +53,16 @@ export const dueCardsQuerySchema = z.object({
     .default(DEFAULT_DUE_CARDS),
 });
 export type DueCardsQuery = z.infer<typeof dueCardsQuerySchema>;
+
+// A study answer carries the code of every step type it draws, so it holds
+// fewer cards than a plain list of due cards.
+export const DEFAULT_STUDY_CARDS = 10;
+export const MAX_STUDY_CARDS = 20;
+
+/** How many due cards to play in one go. */
+export const studyCardsLimit = z
+  .number()
+  .int()
+  .min(1)
+  .max(MAX_STUDY_CARDS)
+  .default(DEFAULT_STUDY_CARDS);

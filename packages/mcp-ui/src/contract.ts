@@ -1,7 +1,7 @@
 /**
  * What the api and the views agree on. A tool returns its view's data as its
  * structuredContent (list_cards: CardsViewData, preview_step: StepPreviewData,
- * preview_cards: CardsPreviewData), and the view draws it.
+ * preview_cards: CardsPreviewData, study_cards: StudyData), and the view draws it.
  */
 import type { StepCode, StepMode } from './step-frame/messages.js';
 
@@ -15,6 +15,9 @@ export const STEP_PREVIEW_URI = 'ui://spaced-rep/step-preview';
 
 /** The ui:// resource that plays cards before they are saved. The preview_cards tool points at it. */
 export const CARDS_PREVIEW_URI = 'ui://spaced-rep/cards-preview';
+
+/** The ui:// resource that plays a deck's due cards. The study_cards tool points at it. */
+export const STUDY_VIEW_URI = 'ui://spaced-rep/study';
 
 /** The MIME type an MCP Apps host expects for a view (ext-apps' RESOURCE_MIME_TYPE). */
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -99,5 +102,37 @@ export interface CardsPreviewSource {
 export interface CardsPreviewData {
   deck: { id: string; name: string } | null;
   cards: CardsPreviewCard[];
+  sources: Record<string, CardsPreviewSource>;
+}
+
+/** How a step of a due card is shown: asked because it is due, or shown as a note because it is not. */
+export const STUDY_SHOWS = ['ask', 'note'] as const;
+export type StudyShow = (typeof STUDY_SHOWS)[number];
+
+/** One step of a due card. source names the code that draws it: a key of StudyData.sources. */
+export interface StudyStep {
+  id: string;
+  label: string;
+  source: string;
+  data: Record<string, unknown>;
+  show: StudyShow;
+}
+
+/** One due card: its steps in order, all drawn with the card's seed. */
+export interface StudyCard {
+  id: string;
+  seed: number;
+  steps: StudyStep[];
+}
+
+/**
+ * The due cards of a deck, to study. total counts every due card of the deck,
+ * which may be more than are here. Each source's code is sent once, and every
+ * source is a saved step type version.
+ */
+export interface StudyData {
+  deck: { id: string; name: string };
+  cards: StudyCard[];
+  total: number;
   sources: Record<string, CardsPreviewSource>;
 }
