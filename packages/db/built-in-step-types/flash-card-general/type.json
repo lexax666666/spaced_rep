@@ -1,0 +1,23 @@
+{
+  "name": "FLASH_CARD_GENERAL",
+  "description": "A question or prompt on the front and its answer on the back. The front shows first; a tap flips the card. For anything that is one question with one answer.",
+  "version": 1,
+  "fieldSchema": {
+    "type": "object",
+    "required": ["front", "back"],
+    "properties": {
+      "front": {
+        "type": "string",
+        "description": "The side shown first: the question or prompt"
+      },
+      "back": {
+        "type": "string",
+        "description": "The side shown after a tap: the answer"
+      }
+    }
+  },
+  "sampleData": {
+    "front": "What is the capital of France?",
+    "back": "Paris"
+  }
+}
