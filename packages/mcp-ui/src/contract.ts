@@ -1,10 +1,17 @@
 /**
- * What the api and the views agree on. The api's tool returns CardsViewData as
- * its structuredContent; the view draws it.
+ * What the api and the views agree on. A tool returns its view's data as its
+ * structuredContent (list_cards: CardsViewData, preview_step: StepPreviewData),
+ * and the view draws it.
  */
+import type { StepCode, StepMode } from './step-frame/messages.js';
+
+export type { StepCode, StepMode };
 
 /** The ui:// resource that shows a deck's cards. The list_cards tool points at it. */
 export const CARDS_VIEW_URI = 'ui://spaced-rep/cards';
+
+/** The ui:// resource that shows one step in its frame. The preview_step tool points at it. */
+export const STEP_PREVIEW_URI = 'ui://spaced-rep/step-preview';
 
 /** The MIME type an MCP Apps host expects for a view (ext-apps' RESOURCE_MIME_TYPE). */
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -34,4 +41,19 @@ export interface CardsViewData {
   cards: CardsViewCard[];
   nextCursor: string | null;
   total: number;
+}
+
+/** The ways a step can be shown, as a list for checking input. */
+export const STEP_MODES = ['review', 'context'] as const satisfies readonly StepMode[];
+
+/**
+ * One step to show: the code that draws it and what render is given. saved
+ * names the version the code is from, and is null for code not saved yet.
+ */
+export interface StepPreviewData {
+  code: StepCode;
+  data: Record<string, unknown>;
+  seed: number;
+  mode: StepMode;
+  saved: { versionId: string; version: number } | null;
 }

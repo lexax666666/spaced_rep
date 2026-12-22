@@ -9,5 +9,5 @@
     "sourceMap": false,
     "types": ["vitest/globals"]
   },
-  "include": ["views", "src/contract.ts", "src/**/*.spec.ts", "vite.config.mts", "vitest.config.mts"]
+  "include": ["views", "src/contract.ts", "src/step-frame", "src/**/*.spec.ts", "vite.config.mts", "vitest.config.mts"]
 }

@@ -1,9 +1,7 @@
 import { McpController, Resource } from '@rekog/mcp-nest';
 import type { ReadResourceResult } from '@modelcontextprotocol/server';
 import { CARDS_VIEW_HTML, CARDS_VIEW_URI, MCP_APP_MIME_TYPE } from '@repo/mcp-ui';
-
-// No outside domains: the page inlines everything and fetches nothing.
-const VIEW_META = { ui: { csp: { connectDomains: [], resourceDomains: [] }, prefersBorder: true } };
+import { VIEW_META, viewPage } from './view-resource';
 
 /**
  * The MCP Apps view list_cards points at: one HTML page, built by
@@ -21,15 +19,6 @@ export class CardsViewResource {
     _meta: VIEW_META,
   })
   read(): ReadResourceResult {
-    return {
-      contents: [
-        {
-          uri: CARDS_VIEW_URI,
-          mimeType: MCP_APP_MIME_TYPE,
-          text: CARDS_VIEW_HTML,
-          _meta: VIEW_META,
-        },
-      ],
-    };
+    return viewPage(CARDS_VIEW_URI, CARDS_VIEW_HTML);
   }
 }
