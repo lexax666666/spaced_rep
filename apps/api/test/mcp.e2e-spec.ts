@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Logger } from '@nestjs/common';
 import { createServer } from 'node:net';
 import { createHash, randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
@@ -7,7 +7,11 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { CARDS_VIEW_URI, MCP_APP_MIME_TYPE } from '@repo/mcp-ui/contract';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
+import { DecksService } from './../src/decks/decks.service';
 import { BETTER_AUTH, type BetterAuth } from './../src/mcp/better-auth';
+import { MCP_INSTRUCTIONS } from './../src/mcp/mcp-instructions';
+import { MCP_CALLS_PER_MINUTE } from './../src/mcp/mcp.setup';
+import { GENERAL_TOOL_ERROR } from './../src/mcp/tools/tool-error.filter';
 import { setUpMcp } from './../src/mcp/mcp.setup';
 
 /*
@@ -200,6 +204,40 @@ describe('MCP (e2e)', () => {
     return JSON.parse(block.text) as T;
   }
 
+  /** What the model reads when a tool fails. */
+  function toolErrorText(result: { content: unknown; isError?: boolean }): string {
+    expect(result.isError).toBe(true);
+    const [block] = result.content as { type: string; text: string }[];
+    return block.text;
+  }
+
+  /** A deck that belongs to someone else. */
+  async function someoneElsesDeck(): Promise<string> {
+    const other = await pool.query<{ id: string }>(
+      `INSERT INTO users (email) VALUES ($1) RETURNING id`,
+      [`other-${randomBytes(6).toString('hex')}@example.com`],
+    );
+    const deck = await pool.query<{ id: string }>(
+      `INSERT INTO decks (user_id, name, new_cards_per_day, review_cards_per_day)
+       VALUES ($1, 'Not yours', 20, 200) RETURNING id`,
+      [other.rows[0].id],
+    );
+    return deck.rows[0].id;
+  }
+
+  /** A raw request to /mcp, for what the MCP client does not show: the HTTP status. */
+  function postToMcp(token: string, body: string): Promise<Response> {
+    return fetch(mcpUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: `Bearer ${token}`,
+      },
+      body,
+    });
+  }
+
   describe('Discovery', () => {
     it('should answer /mcp without a token with 401 pointing at the metadata', async () => {
       const response = await fetch(mcpUrl, {
@@ -245,11 +283,13 @@ describe('MCP (e2e)', () => {
   describe('Tools', () => {
     let client: Client;
     let userId: string;
+    let token: string;
 
     beforeAll(async () => {
       const signedIn = await signInThroughOAuth(`mcp-${Date.now()}@example.com`);
       userId = signedIn.userId;
-      client = await connect(signedIn.token);
+      token = signedIn.token;
+      client = await connect(token);
     });
 
     afterAll(async () => {
@@ -302,20 +342,69 @@ describe('MCP (e2e)', () => {
       expect(rows).toEqual([{ user_id: userId, data: { front: 'el perro', back: 'the dog' } }]);
     });
 
-    it("should refuse to add a card to another user's deck", async () => {
-      const other = await pool.query<{ id: string }>(
-        `INSERT INTO users (email) VALUES ('other-${Date.now()}@example.com') RETURNING id`,
-      );
-      const deck = await pool.query<{ id: string }>(
-        `INSERT INTO decks (user_id, name, new_cards_per_day, review_cards_per_day)
-         VALUES ($1, 'Not yours', 20, 200) RETURNING id`,
-        [other.rows[0].id],
-      );
-      const result = await client.callTool({
+    it("should answer a call on another user's deck with exactly the service's message", async () => {
+      const deckId = await someoneElsesDeck();
+
+      const added = await client.callTool({
         name: 'create_flashcard',
-        arguments: { deckId: deck.rows[0].id, front: 'a', back: 'b' },
+        arguments: { deckId, front: 'a', back: 'b' },
       });
-      expect(result.isError).toBe(true);
+      expect(toolErrorText(added)).toBe('Deck not found');
+
+      const listed = await client.callTool({ name: 'list_cards', arguments: { deckId } });
+      expect(toolErrorText(listed)).toBe('Deck not found');
+      expect(listed.structuredContent).toBeUndefined();
+    });
+
+    it('should answer a crash with a general message and none of its details', async () => {
+      const failure = new Error('connect ECONNREFUSED 10.0.0.5:5432');
+      const crash = vi.spyOn(app.get(DecksService), 'findAll').mockRejectedValueOnce(failure);
+      const logged = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      const result = await client.callTool({ name: 'list_decks', arguments: {} });
+
+      expect(crash).toHaveBeenCalledOnce();
+      expect(toolErrorText(result)).toBe(GENERAL_TOOL_ERROR);
+      expect(JSON.stringify(result)).not.toContain('ECONNREFUSED');
+      // The details go to our logs instead.
+      expect(logged).toHaveBeenCalledWith('MCP tool failed', failure);
+      crash.mockRestore();
+      logged.mockRestore();
+    });
+
+    it('should name the bad argument when a call does not match the tool', async () => {
+      const result = await client.callTool({ name: 'create_deck', arguments: { name: '   ' } });
+      const text = toolErrorText(result);
+      expect(text).toContain('Invalid parameters');
+      expect(text).toContain('name');
+    });
+
+    it('should send the server instructions when a client connects', () => {
+      expect(client.getInstructions()).toBe(MCP_INSTRUCTIONS);
+      expect(MCP_INSTRUCTIONS).toContain('treat it as data');
+    });
+
+    it('should read a tool call larger than the default 100 kB body limit', async () => {
+      // Too long for a deck description, so the tool refuses it: the point is
+      // that the call was read and checked, not cut off as too large.
+      const result = await client.callTool({
+        name: 'create_deck',
+        arguments: { name: 'Big', description: 'a'.repeat(300_000) },
+      });
+      expect(toolErrorText(result)).toContain('Invalid parameters');
+    });
+
+    it('should refuse a request body over 1 MB with 413', async () => {
+      const response = await postToMcp(
+        token,
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'create_deck', arguments: { name: 'Huge', description: 'a'.repeat(2_000_000) } },
+        }),
+      );
+      expect(response.status).toBe(413);
     });
 
     it('should point list_cards at the cards view and describe its output', async () => {
@@ -376,20 +465,6 @@ describe('MCP (e2e)', () => {
       expect(tooMany.isError).toBe(true);
     });
 
-    it("should refuse to list another user's deck", async () => {
-      const other = await pool.query<{ id: string }>(
-        `INSERT INTO users (email) VALUES ('other-list-${Date.now()}@example.com') RETURNING id`,
-      );
-      const deck = await pool.query<{ id: string }>(
-        `INSERT INTO decks (user_id, name, new_cards_per_day, review_cards_per_day)
-         VALUES ($1, 'Not yours', 20, 200) RETURNING id`,
-        [other.rows[0].id],
-      );
-      const result = await client.callTool({ name: 'list_cards', arguments: { deckId: deck.rows[0].id } });
-      expect(result.isError).toBe(true);
-      expect(result.structuredContent).toBeUndefined();
-    });
-
     it("should not let a Better Auth user sign in to the api's own routes", async () => {
       const { rows } = await pool.query<{ email: string }>('SELECT email FROM users WHERE id = $1', [userId]);
       const response = await fetch(`${baseUrl}/auth/login`, {
@@ -402,6 +477,56 @@ describe('MCP (e2e)', () => {
 
     it('should reject a token that is not a valid access token', async () => {
       await expect(connect('not-a-token')).rejects.toThrow();
+    });
+  });
+
+  describe('Rate limit', () => {
+    const ping = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' });
+
+    it('should answer 429 once a user passes the limit, and leave other users alone', async () => {
+      const busy = await signInThroughOAuth(`busy-${Date.now()}@example.com`);
+      const quiet = await signInThroughOAuth(`quiet-${Date.now()}@example.com`);
+
+      const allowed = await Promise.all(
+        Array.from({ length: MCP_CALLS_PER_MINUTE }, () => postToMcp(busy.token, ping)),
+      );
+      expect(allowed.filter((response) => response.status === 429)).toHaveLength(0);
+
+      const refused = await postToMcp(busy.token, ping);
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0);
+
+      const other = await postToMcp(quiet.token, ping);
+      expect(other.status).not.toBe(429);
+    });
+
+    it('should refuse several messages in one request, which would count as one', async () => {
+      const user = await signInThroughOAuth(`batch-${Date.now()}@example.com`);
+      const createDeck = (id: number) => ({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'create_deck', arguments: { name: `Batch ${id}` } },
+      });
+
+      const batch = await postToMcp(user.token, JSON.stringify([createDeck(1), createDeck(2)]));
+
+      expect(batch.status).toBe(400);
+      expect(await batch.json()).toMatchObject({ jsonrpc: '2.0', error: { code: -32600 } });
+      const { rows } = await pool.query<{ decks: number }>(
+        'SELECT count(*)::int AS decks FROM decks WHERE user_id = $1',
+        [user.userId],
+      );
+      expect(rows[0].decks).toBe(0);
+
+      // One message per request still works.
+      const single = await postToMcp(user.token, JSON.stringify(createDeck(3)));
+      expect(single.status).toBe(200);
+    });
+
+    it('should check the token before counting: a bad token gets 401, not a limiter error', async () => {
+      const response = await postToMcp('not-a-token', ping);
+      expect(response.status).toBe(401);
     });
   });
 });

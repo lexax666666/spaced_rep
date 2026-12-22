@@ -11,14 +11,16 @@ import {
   resolveBetterAuthSecret,
 } from './better-auth';
 import { CardsViewResource } from './cards-view.resource';
-import { DeckToolsController } from './deck-tools.controller';
 import { allowsBetterAuthSignUp, resolvePublicUrl } from './public-url';
 import { SignInPagesController } from './sign-in-pages.controller';
+import { CardToolsController } from './tools/card-tools.controller';
+import { DeckToolsController } from './tools/deck-tools.controller';
 
 export const PUBLIC_URL = 'PUBLIC_URL';
 
 /**
- * MCP over /mcp with sign-in through Better Auth (proof of concept). The
+ * MCP over /mcp with sign-in through Better Auth. The tools are in tools/,
+ * one controller per area. The
  * routes outside Nest (Better Auth's handler, the token check and the MCP
  * transport) are mounted by setUpMcp in mcp.setup.ts.
  */
@@ -44,7 +46,12 @@ export const PUBLIC_URL = 'PUBLIC_URL';
         }),
     },
   ],
-  controllers: [DeckToolsController, CardsViewResource, SignInPagesController],
+  controllers: [
+    DeckToolsController,
+    CardToolsController,
+    CardsViewResource,
+    SignInPagesController,
+  ],
   exports: [BETTER_AUTH, PUBLIC_URL],
 })
 export class McpModule {}
