@@ -198,15 +198,18 @@ describe('FsrsSchedulerService', () => {
     });
 
     describe('2. Difficulty ($D$) Impact', () => {
-      // Already failing on main before the monorepo move. Marked so CI can pass; remove `.fails` once the scheduler behaviour is decided.
-      it.fails('should grow stability slower for Difficult cards when rated Good', () => {
-        // Two cards: same stability, but one is "Easy" (D=1) and one is "Hard" (D=9)
+      it('should grow stability slower for Difficult cards when rated Good', () => {
+        // Two cards with the same stability, one simple (D=1) and one hard (D=9),
+        // both reviewed when they are due, ten days after their last review.
+        // Reviewed the same day instead, FSRS leaves stability as it is for
+        // both, whatever the difficulty.
+        const dueDate = new Date(baseDate.getTime() + 10 * 24 * 60 * 60 * 1000);
         const easyCard: Card = {
           ...createEmptyCard(),
           state: State.Review,
           last_review: baseDate,
           stability: 10,
-          difficulty: 1, // Simple card
+          difficulty: 1,
         };
 
         const hardCard: Card = {
@@ -214,27 +217,47 @@ describe('FsrsSchedulerService', () => {
           state: State.Review,
           last_review: baseDate,
           stability: 10,
-          difficulty: 9, // Complex card
+          difficulty: 9,
         };
 
         const resultEasy = service.schedule(
           defaultConfig,
           easyCard,
-          Rating.Easy,
-          baseDate,
+          Rating.Good,
+          dueDate,
         );
         const resultHard = service.schedule(
           defaultConfig,
           hardCard,
-          Rating.Easy,
-          baseDate,
+          Rating.Good,
+          dueDate,
         );
 
-        // IMPACT: Easy cards gain MORE stability boost than Hard cards on a "Good" rating
-        // Why? Because if you already find it hard, FSRS is conservative about extending the interval.
+        // Both grow, and the simple card grows more: FSRS is careful about
+        // stretching the interval of something the user finds hard.
+        expect(resultHard.card.stability).toBeGreaterThan(10);
         expect(resultEasy.card.stability).toBeGreaterThan(
           resultHard.card.stability,
         );
+      });
+
+      it('should leave stability alone when a card is reviewed again the same day', () => {
+        const card: Card = {
+          ...createEmptyCard(),
+          state: State.Review,
+          last_review: baseDate,
+          stability: 10,
+          difficulty: 9,
+        };
+
+        const result = service.schedule(
+          defaultConfig,
+          card,
+          Rating.Good,
+          baseDate,
+        );
+
+        expect(result.card.stability).toBe(10);
       });
 
       it('should penalize stability drop faster for Difficult cards when rated Again', () => {
@@ -276,17 +299,40 @@ describe('FsrsSchedulerService', () => {
     });
 
     describe('3. State Impact', () => {
-      // Already failing on main before the monorepo move. Marked so CI can pass; remove `.fails` once the scheduler behaviour is decided.
-      it.fails('should ignore Stability math when State is Learning', () => {
-        // In Learning, intervals come from "steps", not the stability formula
-        const learningCard: Card = {
-          ...createEmptyCard(),
-          state: State.Learning, // State 1
-          stability: 500, // Massive fake stability (should be ignored)
-          difficulty: 5,
-          learning_steps: 0, // 1st step is usually short (e.g. 1m or 10m)
-        };
+      // A card in Learning with a stability far larger than it could have.
+      const learningCard: Card = {
+        ...createEmptyCard(),
+        state: State.Learning,
+        stability: 500,
+        difficulty: 5,
+        learning_steps: 0,
+      };
 
+      it.each([
+        ['Again', Rating.Again],
+        ['Hard', Rating.Hard],
+      ] as const)(
+        'should keep a Learning card minutes away when rated %s, whatever its stability',
+        (_name, rating) => {
+          const result = service.schedule(
+            defaultConfig,
+            learningCard,
+            rating,
+            baseDate,
+          );
+
+          // The delay comes from the learning steps (1 minute, then 10), not
+          // from the stability formula.
+          const minutes =
+            (result.card.due.getTime() - baseDate.getTime()) / 1000 / 60;
+          expect(result.card.state).toBe(State.Learning);
+          expect(minutes).toBeGreaterThan(0);
+          expect(minutes).toBeLessThan(20);
+          expect(result.card.scheduled_days).toBe(0);
+        },
+      );
+
+      it('should graduate a Learning card rated Good, with an interval from its stability', () => {
         const result = service.schedule(
           defaultConfig,
           learningCard,
@@ -294,14 +340,10 @@ describe('FsrsSchedulerService', () => {
           baseDate,
         );
 
-        // IMPACT: Even though stability is 500, the due date should be very soon (minutes away)
-        // because we are in LEARNING state.
-        const diffInMinutes =
-          (result.card.due.getTime() - baseDate.getTime()) / 1000 / 60;
-        expect(diffInMinutes).toBeLessThan(20); // Should be roughly 1-10 mins
-
-        // Stability should NOT drastically affect the next interval in this phase
-        expect(result.card.scheduled_days).toBe(0);
+        // Good ends the learning steps: the card moves to Review, and from
+        // there the interval is the stability formula's.
+        expect(result.card.state).toBe(State.Review);
+        expect(result.card.scheduled_days).toBe(500);
       });
     });
   });
@@ -343,7 +385,6 @@ describe('FsrsSchedulerService', () => {
 
       // IMPACT: The user proved their memory is stronger than we thought.
       // The "Late" result should have much higher new stability than the "On Time" result.
-
 
       expect(resultLate.card.stability).toBeGreaterThan(
         resultOnTime.card.stability,

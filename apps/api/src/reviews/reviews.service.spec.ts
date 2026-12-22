@@ -226,6 +226,41 @@ describe('ReviewsService', () => {
       expect(step.lastReviewedAt).toEqual(later(30 * DAY));
     });
 
+    it('should keep where a step is in its learning steps', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      // Good on a new step skips the 1 minute step and waits 10 minutes.
+      await review([rate(front, 'GOOD')]);
+      const [afterGood] = await stepsOf(testCardId);
+      // Hard repeats the step it is on.
+      await review([rate(front, 'HARD')], later(10 * MINUTE));
+      const [afterHard] = await stepsOf(testCardId);
+      // Again goes back to the first step.
+      await review([rate(front, 'AGAIN')], later(20 * MINUTE));
+      const [afterAgain] = await stepsOf(testCardId);
+
+      expect([
+        afterGood.fsrsStep,
+        afterHard.fsrsStep,
+        afterAgain.fsrsStep,
+      ]).toEqual([1, 1, 0]);
+      expect(afterAgain.fsrsState).toBe('LEARNING');
+    });
+
+    it('should move a step to REVIEW once it is known twice in a row', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      await review([rate(front, 'GOOD')]);
+      await review([rate(front, 'GOOD')], later(10 * MINUTE));
+
+      const [step] = await stepsOf(testCardId);
+      expect(step.fsrsState).toBe('REVIEW');
+      expect(step.fsrsStep).toBe(0);
+      expect(step.nextReviewAt!.getTime()).toBeGreaterThanOrEqual(
+        later(DAY).getTime(),
+      );
+    });
+
     it('should count a lapse when a learned step is forgotten', async () => {
       const [front] = await insertSteps(testCardId, ['Front']);
       await review([rate(front, 'EASY')]);
