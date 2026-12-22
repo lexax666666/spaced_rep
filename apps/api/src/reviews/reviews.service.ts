@@ -254,9 +254,8 @@ export class ReviewsService {
       dueCards.map((card) => card.id),
     );
 
-    return {
-      deck: { id: deck.id, name: deck.name },
-      cards: dueCards.map((card) => ({
+    const cardsToAsk = dueCards
+      .map((card) => ({
         id: card.id,
         deckId: card.deckId,
         // Steps arrive ordered by position, so each card's stay in order.
@@ -270,9 +269,12 @@ export class ReviewsService {
             data: step.data,
             show: isDue(step, now) ? ('ask' as const) : ('note' as const),
           })),
-      })),
-      total,
-    };
+      }))
+      // A card's date can run ahead of its steps, for one whose due step was
+      // removed in an edit. With nothing to ask, it is not shown.
+      .filter((card) => card.steps.some((step) => step.show === 'ask'));
+
+    return { deck: { id: deck.id, name: deck.name }, cards: cardsToAsk, total };
   }
 
   /** Asks FSRS where a step goes after this rating. */

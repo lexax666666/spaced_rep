@@ -692,6 +692,20 @@ describe('ReviewsService', () => {
       expect(due.total).toBe(0);
     });
 
+    it('should leave out a card whose date has come but whose steps are all still ahead', async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+      await review([rate(front, 'EASY')]);
+      // As after an edit that removed the step the card's date came from.
+      await db
+        .update(cards)
+        .set({ nextReviewAt: FIRST_REVIEW })
+        .where(eq(cards.id, testCardId));
+
+      const due = await dueAt(later(10 * MINUTE));
+
+      expect(due.cards).toEqual([]);
+    });
+
     it('should bring a card back once its soonest step is due', async () => {
       const [front] = await insertSteps(testCardId, ['Front']);
       await review([rate(front, 'GOOD')]);

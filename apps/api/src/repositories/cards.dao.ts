@@ -236,9 +236,9 @@ export class CardsDao {
         .select()
         .from(cards)
         .where(this.dueIn(deckId, userId, now))
-        // Postgres sorts empty dates last when ascending. Ids are UUID v7,
-        // so among equals the id is creation order.
-        .orderBy(asc(cards.nextReviewAt), asc(cards.id))
+        // Postgres sorts empty dates last when ascending. Among equals, the
+        // card made first; the id only settles cards made at the same instant.
+        .orderBy(asc(cards.nextReviewAt), asc(cards.createdAt), asc(cards.id))
         .limit(limit)
     );
   }
