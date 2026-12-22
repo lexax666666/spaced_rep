@@ -237,8 +237,10 @@ export class CardsDao {
         .from(cards)
         .where(this.dueIn(deckId, userId, now))
         // Postgres sorts empty dates last when ascending. Among equals, the
-        // card made first; the id only settles cards made at the same instant.
-        .orderBy(asc(cards.nextReviewAt), asc(cards.createdAt), asc(cards.id))
+        // card made first. Cards saved in one batch share their time, and
+        // insertCards gives the first of them the largest id, so id
+        // descending keeps a batch in the order it was written.
+        .orderBy(asc(cards.nextReviewAt), asc(cards.createdAt), desc(cards.id))
         .limit(limit)
     );
   }
