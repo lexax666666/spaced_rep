@@ -405,6 +405,21 @@ export const reviewStepResults = pgTable(
     // What the step's code reported, from 0 (wrong) to 1 (right). Only a
     // suggestion for the rating; empty when the code reported nothing.
     score: doublePrecision('score'),
+
+    // The step's own schedule as it was before this review, column for column
+    // as on steps. It is what an undo puts back, and what lets the scheduler
+    // be tuned from history later. Empty on results recorded before steps had
+    // schedules; a result recorded since always has before_fsrs_state.
+    beforeLastReviewedAt: timestamptz('before_last_reviewed_at'),
+    beforeNextReviewAt: timestamptz('before_next_review_at'),
+    beforeLastRating: reviewRatingEnum('before_last_rating'),
+    beforeFsrsStability: doublePrecision('before_fsrs_stability'),
+    beforeFsrsDifficulty: doublePrecision('before_fsrs_difficulty'),
+    beforeFsrsState: fsrsStateEnum('before_fsrs_state'),
+    beforeFsrsStep: integer('before_fsrs_step'),
+    beforeFsrsLapses: integer('before_fsrs_lapses'),
+    beforeReviewCount: integer('before_review_count'),
+
     createdAt: timestamptz('created_at').defaultNow().notNull(),
   },
   (table) => [

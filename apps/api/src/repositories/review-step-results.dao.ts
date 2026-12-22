@@ -15,6 +15,16 @@ export interface ReviewStepResultInsert {
   rating: NonNullable<ReviewStepResult['rating']>;
   // What the step's code reported, if anything.
   score?: number | null;
+  // The step's schedule as it was before this review.
+  beforeLastReviewedAt: Date | null;
+  beforeNextReviewAt: Date | null;
+  beforeLastRating: ReviewStepResult['rating'];
+  beforeFsrsStability: number;
+  beforeFsrsDifficulty: number;
+  beforeFsrsState: NonNullable<ReviewStepResult['beforeFsrsState']>;
+  beforeFsrsStep: number;
+  beforeFsrsLapses: number;
+  beforeReviewCount: number;
 }
 
 @Injectable()

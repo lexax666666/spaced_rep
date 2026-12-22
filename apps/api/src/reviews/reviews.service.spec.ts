@@ -388,6 +388,53 @@ describe('ReviewsService', () => {
       });
     });
 
+    it("should keep a new step's schedule from before its first review", async () => {
+      const [front] = await insertSteps(testCardId, ['Front']);
+
+      await review([rate(front, 'GOOD')]);
+
+      const [result] = await db.select().from(reviewStepResults);
+      expect(result).toMatchObject({
+        beforeLastReviewedAt: null,
+        beforeNextReviewAt: null,
+        beforeLastRating: null,
+        beforeFsrsStability: 0,
+        beforeFsrsDifficulty: 0,
+        beforeFsrsState: 'NEW',
+        beforeFsrsStep: 0,
+        beforeFsrsLapses: 0,
+        beforeReviewCount: 0,
+      });
+    });
+
+    it("should keep each step's schedule from before a later review", async () => {
+      const [yo, ellos] = await insertSteps(testCardId, ['yo', 'ellos']);
+      await review([rate(yo, 'EASY'), rate(ellos, 'AGAIN')]);
+      const [, ellosBefore] = await stepsOf(testCardId);
+
+      await review([rate(ellos, 'GOOD')], later(10 * MINUTE));
+
+      const results = await db
+        .select()
+        .from(reviewStepResults)
+        .where(eq(reviewStepResults.stepId, ellos.id))
+        .orderBy(asc(reviewStepResults.id));
+      expect(results).toHaveLength(2);
+      // The second result holds exactly what the first review left on the step.
+      expect(results[1]).toMatchObject({
+        beforeLastReviewedAt: ellosBefore.lastReviewedAt,
+        beforeNextReviewAt: ellosBefore.nextReviewAt,
+        beforeLastRating: 'AGAIN',
+        beforeFsrsStability: ellosBefore.fsrsStability,
+        beforeFsrsDifficulty: ellosBefore.fsrsDifficulty,
+        beforeFsrsState: ellosBefore.fsrsState,
+        beforeFsrsStep: ellosBefore.fsrsStep,
+        beforeFsrsLapses: ellosBefore.fsrsLapses,
+        beforeReviewCount: 1,
+      });
+      expect(results[1].beforeFsrsStability).toBeGreaterThan(0);
+    });
+
     it('should leave the score empty when the step reported none', async () => {
       const [front] = await insertSteps(testCardId, ['Front']);
 
