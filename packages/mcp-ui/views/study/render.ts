@@ -22,7 +22,9 @@ function toCard(value: unknown, sources: Map<string, CardsPreviewSource>): Study
   if (!isObject(value) || !isText(value.id) || !isWholeNumber(value.seed)) return null;
   if (!Array.isArray(value.steps) || value.steps.length === 0) return null;
   const steps = value.steps.map((step) => toStep(step, sources));
-  return steps.every((step) => step !== null) ? { id: value.id, seed: value.seed, steps } : null;
+  if (!steps.every((step) => step !== null)) return null;
+  // A due card has a step to ask: one that is all notes is not a card to study.
+  return steps.some((step) => step.show === 'ask') ? { id: value.id, seed: value.seed, steps } : null;
 }
 
 /**

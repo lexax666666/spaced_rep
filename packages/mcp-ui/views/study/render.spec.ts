@@ -63,6 +63,7 @@ describe('toStudyData', () => {
     ['a card with no id', { ...study, cards: [{ seed: 1, steps: [first] }] }],
     ['a card with no steps', { ...study, cards: [{ id: 'c', seed: 1, steps: [] }] }],
     ['a seed that is not a whole number', { ...study, cards: [{ ...card, seed: 1.5 }] }],
+    ['a card whose steps are all notes', { ...study, cards: [{ ...card, steps: [first] }] }],
     ['a step with no id', { ...study, cards: [{ ...card, steps: [{ ...first, id: undefined }] }] }],
     ['a step that is neither asked nor a note', { ...study, cards: [{ ...card, steps: [{ ...first, show: 'hide' }] }] }],
     ['a step whose data is a list', { ...study, cards: [{ ...card, steps: [{ ...first, data: ['x'] }] }] }],
@@ -196,6 +197,22 @@ describe('renderStudy', () => {
       expect(status()).toBe('Every step that was due is answered.');
     });
 
+    it('should show a note between two steps to ask with the second one, once the first is answered', () => {
+      const between: StudyData = {
+        ...study,
+        total: 1,
+        cards: [{ id: 'c', seed: 1, steps: [step('a', 'first', 'ask'), step('b', 'middle', 'note'), step('c', 'last', 'ask')] }],
+      };
+      stop = renderStudy(root, between);
+
+      expect(names()).toEqual(['Step 1 of 2 · first']);
+
+      fromStep(0, { type: 'finish', score: 1 });
+
+      expect(names()).toEqual(['Step 1 of 2 · first', 'Note · middle', 'Step 2 of 2 · last']);
+      expect(status()).toBe('Answer the step above.');
+    });
+
     it('should count a step as answered once, whatever it says after', () => {
       stop = renderStudy(root, study);
       button('next').click();
@@ -244,13 +261,27 @@ describe('renderStudy', () => {
     it('should stop listening to the steps of a card that is no longer on screen', () => {
       stop = renderStudy(root, study);
       const oldFrame = frames()[1]?.contentWindow;
+      // The first card shows two steps, each with a timer that waits for it to start.
+      expect(vi.getTimerCount()).toBe(2);
       button('next').click();
+      // Only the one step of the second card is waiting now.
+      expect(vi.getTimerCount()).toBe(1);
 
       window.dispatchEvent(
         new MessageEvent('message', { data: { type: 'finish', score: 1 }, source: oldFrame as never, origin: 'null' }),
       );
 
       expect(names()).toEqual(['Step 1 of 2 · el perro']);
+    });
+  });
+
+  describe('stopping', () => {
+    it('should leave no timer running once the cards are stopped', () => {
+      stop = renderStudy(root, study);
+
+      stop();
+
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
