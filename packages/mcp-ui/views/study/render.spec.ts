@@ -1,6 +1,6 @@
 import type { CardsPreviewSource, StudyData } from '../../src/contract';
 import { NOT_STARTED, START_WAIT_MS } from '../shared/step-frame';
-import { renderStudy, toStudyData } from './render';
+import { type CardRatings, renderStudy, suggestedRating, toStudyData } from './render';
 
 const VERSION_ID = '01a25bfd-847a-7652-a645-18165e978143';
 const DECK = { id: '01a25bfd-847a-7652-a645-000000000001', name: 'Spanish' };
@@ -76,6 +76,20 @@ describe('toStudyData', () => {
   });
 });
 
+describe('suggestedRating', () => {
+  it.each([
+    [null, null],
+    [0, 'AGAIN'],
+    [0.49, 'AGAIN'],
+    [0.5, 'HARD'],
+    [0.89, 'HARD'],
+    [0.9, 'GOOD'],
+    [1, 'GOOD'],
+  ])('should read a score of %s as %s, and never as Easy', (score, rating) => {
+    expect(suggestedRating(score)).toBe(rating);
+  });
+});
+
 describe('renderStudy', () => {
   let root: HTMLElement;
   let stop: () => void;
@@ -87,6 +101,21 @@ describe('renderStudy', () => {
   const status = (): string => root.querySelector('.status')?.textContent ?? '';
   const stepStatus = (index: number): HTMLElement => steps()[index]?.querySelector('.step-status') as HTMLElement;
   const button = (name: string): HTMLButtonElement => root.querySelector(`button.${name}`) as HTMLButtonElement;
+  const ratingButtons = (index: number): HTMLButtonElement[] => [
+    ...(steps()[index]?.querySelectorAll<HTMLButtonElement>('button.rating') ?? []),
+  ];
+  const chosen = (index: number): string[] =>
+    ratingButtons(index)
+      .filter((each) => each.getAttribute('aria-pressed') === 'true')
+      .map((each) => each.textContent ?? '');
+  /** The user presses a rating under the step at this place. */
+  const rate = (index: number, rating: 'again' | 'hard' | 'good' | 'easy'): void =>
+    (steps()[index]?.querySelector(`button.rating-${rating}`) as HTMLButtonElement).click();
+  /** Lets the promise a rating was handed over with settle. */
+  const settle = async (): Promise<void> => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
 
   /** A message arriving at the view from the frame of the step at this place, counted from 0. */
   function fromStep(index: number, data: unknown): void {
@@ -153,14 +182,14 @@ describe('renderStudy', () => {
       expect(status()).toBe('Answer the step above.');
     });
 
-    it('should show the note after the step once the step is answered', () => {
+    it('should show the note after the step once the step is answered, before it is rated', () => {
       stop = renderStudy(root, study);
 
       fromStep(1, { type: 'finish', score: 1 });
 
       expect(names()).toEqual(['Note · yo', 'nosotros', 'Note · ellos']);
       expect(stepStatus(1).textContent).toBe('Answered. The step reported 100% right.');
-      expect(status()).toBe('The step that was due is answered.');
+      expect(status()).toBe('Rate the step above: how well did you know it?');
     });
 
     it('should draw a note with its answer and a step to ask as a question, both with the card seed', () => {
@@ -170,16 +199,17 @@ describe('renderStudy', () => {
       expect(initOf(1)).toMatchObject({ type: 'init', mode: 'review', seed: 7 });
     });
 
-    it('should not take a note saying it is answered as an answer', () => {
+    it('should not take a note saying it is answered as an answer, and never ask for its rating', () => {
       stop = renderStudy(root, study);
 
       fromStep(0, { type: 'finish', score: 1 });
 
       expect(names()).toEqual(['Note · yo', 'nosotros']);
       expect(stepStatus(0).textContent).toBe('');
+      expect(ratingButtons(0)).toHaveLength(0);
     });
 
-    it('should ask the steps that are due one at a time, in order', () => {
+    it('should ask the next step that is due only once the one before it is rated', () => {
       stop = renderStudy(root, study);
       button('next').click();
 
@@ -187,17 +217,24 @@ describe('renderStudy', () => {
 
       fromStep(0, { type: 'finish', score: null });
 
-      expect(names()).toEqual(['Step 1 of 2 · el perro', 'Step 2 of 2 · the dog']);
+      // Answered but not rated: the second step waits.
+      expect(names()).toEqual(['Step 1 of 2 · el perro']);
       expect(stepStatus(0).textContent).toBe('Answered.');
+      expect(status()).toBe('Rate the step above: how well did you know it?');
+
+      rate(0, 'good');
+
+      expect(names()).toEqual(['Step 1 of 2 · el perro', 'Step 2 of 2 · the dog']);
       expect(status()).toBe('Answer the step above.');
 
       fromStep(1, { type: 'finish', score: 0.5 });
+      rate(1, 'hard');
 
       expect(stepStatus(1).textContent).toBe('Answered. The step reported 50% right.');
-      expect(status()).toBe('Every step that was due is answered.');
+      expect(status()).toBe('Every step that was due is rated.');
     });
 
-    it('should show a note between two steps to ask with the second one, once the first is answered', () => {
+    it('should show a note between two steps to ask once the first is answered, and the second once it is rated', () => {
       const between: StudyData = {
         ...study,
         total: 1,
@@ -208,6 +245,10 @@ describe('renderStudy', () => {
       expect(names()).toEqual(['Step 1 of 2 · first']);
 
       fromStep(0, { type: 'finish', score: 1 });
+
+      expect(names()).toEqual(['Step 1 of 2 · first', 'Note · middle']);
+
+      rate(0, 'good');
 
       expect(names()).toEqual(['Step 1 of 2 · first', 'Note · middle', 'Step 2 of 2 · last']);
       expect(status()).toBe('Answer the step above.');
@@ -220,8 +261,127 @@ describe('renderStudy', () => {
       fromStep(0, { type: 'finish', score: 1 });
       fromStep(0, { type: 'finish', score: 0 });
 
-      expect(steps()).toHaveLength(2);
       expect(stepStatus(0).textContent).toBe('Answered. The step reported 100% right.');
+      expect(ratingButtons(0)).toHaveLength(4);
+    });
+  });
+
+  describe('rating a step', () => {
+    it('should show no rating buttons until the step is answered, then the four of them', () => {
+      stop = renderStudy(root, study);
+
+      expect(ratingButtons(1)).toHaveLength(0);
+
+      fromStep(1, { type: 'finish', score: null });
+
+      expect(ratingButtons(1).map((each) => each.textContent)).toEqual(['Again', 'Hard', 'Good', 'Easy']);
+      expect(chosen(1)).toEqual([]);
+      expect(steps()[1]?.querySelector('.ratings')?.getAttribute('aria-label')).toBe('How well did you know it?');
+      expect(steps()[1]?.querySelector('.rating-hint')?.textContent).toBe('How well did you know it?');
+    });
+
+    it.each([
+      [1, 'Good'],
+      [0.6, 'Hard'],
+      [0.2, 'Again'],
+    ])('should mark the rating a score of %s suggests, and choose nothing', (score, suggestion) => {
+      stop = renderStudy(root, study);
+
+      fromStep(1, { type: 'finish', score });
+
+      const marked = ratingButtons(1).filter((each) => each.classList.contains('suggested'));
+      expect(marked.map((each) => each.textContent)).toEqual([suggestion]);
+      expect(steps()[1]?.querySelector('.rating-hint')?.textContent).toBe(
+        `How well did you know it? The step suggests ${suggestion}.`,
+      );
+      expect(chosen(1)).toEqual([]);
+    });
+
+    it('should mark the rating the user chose, and let them change it', () => {
+      stop = renderStudy(root, study);
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'easy');
+      expect(chosen(1)).toEqual(['Easy']);
+
+      rate(1, 'hard');
+      expect(chosen(1)).toEqual(['Hard']);
+    });
+
+    it('should hand over the ratings of a card once every step that was asked has one, in the order asked', () => {
+      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+      stop = renderStudy(root, study, { onCardRated });
+      button('next').click();
+
+      fromStep(0, { type: 'finish', score: 1 });
+      rate(0, 'good');
+      expect(onCardRated).not.toHaveBeenCalled();
+
+      fromStep(1, { type: 'finish', score: null });
+      rate(1, 'again');
+
+      expect(onCardRated).toHaveBeenCalledTimes(1);
+      expect(onCardRated).toHaveBeenCalledWith({
+        cardId: 'card-dog',
+        steps: [
+          { stepId: 's4', rating: 'GOOD', score: 1 },
+          { stepId: 's5', rating: 'AGAIN', score: null },
+        ],
+      });
+    });
+
+    it('should hand over only the steps that were asked, not the notes', () => {
+      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+      stop = renderStudy(root, study, { onCardRated });
+
+      fromStep(1, { type: 'finish', score: 0 });
+      rate(1, 'again');
+
+      expect(onCardRated).toHaveBeenCalledWith({ cardId: 'card-ir', steps: [{ stepId: 's2', rating: 'AGAIN', score: 0 }] });
+    });
+
+    it('should hand the ratings over again when one is changed', () => {
+      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+      stop = renderStudy(root, study, { onCardRated });
+      fromStep(1, { type: 'finish', score: 1 });
+      rate(1, 'good');
+
+      rate(1, 'easy');
+
+      expect(onCardRated).toHaveBeenCalledTimes(2);
+      expect(onCardRated.mock.calls[1]?.[0].steps).toEqual([{ stepId: 's2', rating: 'EASY', score: 1 }]);
+    });
+
+    it('should say the ratings were handed to the assistant once it took them', async () => {
+      stop = renderStudy(root, study, { onCardRated: () => Promise.resolve() });
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'good');
+      expect(status()).toBe('Every step that was due is rated.');
+
+      await settle();
+      expect(status()).toBe('Every step that was due is rated. Your ratings were handed to the assistant to save.');
+    });
+
+    it('should say so when the assistant could not be told', async () => {
+      stop = renderStudy(root, study, { onCardRated: () => Promise.reject(new Error('refused')) });
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'good');
+      await settle();
+
+      expect(status()).toBe('Every step that was due is rated. The assistant could not be told, so tell it your ratings.');
+    });
+
+    it('should not write over another card with the news of a card that is no longer on screen', async () => {
+      stop = renderStudy(root, study, { onCardRated: () => Promise.resolve() });
+      fromStep(1, { type: 'finish', score: 1 });
+      rate(1, 'good');
+
+      button('next').click();
+      await settle();
+
+      expect(status()).toBe('Answer the step above.');
     });
   });
 
@@ -241,14 +401,24 @@ describe('renderStudy', () => {
       expect(button('previous').disabled).toBe(true);
     });
 
-    it('should start the card again from its first step', () => {
-      stop = renderStudy(root, study);
-      fromStep(1, { type: 'finish', score: 1 });
+    it('should start the card again from its first step, with no rating kept', () => {
+      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+      stop = renderStudy(root, study, { onCardRated });
+      button('next').click();
+      fromStep(0, { type: 'finish', score: 1 });
+      rate(0, 'good');
 
       button('start-over').click();
 
-      expect(names()).toEqual(['Note · yo', 'nosotros']);
+      expect(names()).toEqual(['Step 1 of 2 · el perro']);
+      expect(ratingButtons(0)).toHaveLength(0);
       expect(status()).toBe('Answer the step above.');
+
+      // The rating from before the restart does not count towards the card.
+      fromStep(0, { type: 'finish', score: 1 });
+      rate(0, 'good');
+      fromStep(1, { type: 'finish', score: 1 });
+      expect(onCardRated).not.toHaveBeenCalled();
     });
 
     it('should hide Previous and Next when there is one card', () => {
