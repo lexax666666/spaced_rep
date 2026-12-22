@@ -261,11 +261,15 @@ describe('renderStudy', () => {
     it('should stop listening to the steps of a card that is no longer on screen', () => {
       stop = renderStudy(root, study);
       const oldFrame = frames()[1]?.contentWindow;
-      // The first card shows two steps, each with a timer that waits for it to start.
-      expect(vi.getTimerCount()).toBe(2);
+      const oldStatus = stepStatus(1);
+      const stopped = vi.spyOn(AbortController.prototype, 'abort');
       button('next').click();
-      // Only the one step of the second card is waiting now.
-      expect(vi.getTimerCount()).toBe(1);
+      // Both steps of the first card were told to stop listening.
+      expect(stopped).toHaveBeenCalledTimes(2);
+      // And their wait-to-start timers are gone: the old step is never told it did not start.
+      vi.advanceTimersByTime(START_WAIT_MS);
+      expect(oldStatus.textContent).toBe('');
+      stopped.mockRestore();
 
       window.dispatchEvent(
         new MessageEvent('message', { data: { type: 'finish', score: 1 }, source: oldFrame as never, origin: 'null' }),
@@ -276,12 +280,17 @@ describe('renderStudy', () => {
   });
 
   describe('stopping', () => {
-    it('should leave no timer running once the cards are stopped', () => {
+    it('should stop every step on screen: no listener and no wait-to-start timer is left', () => {
       stop = renderStudy(root, study);
+      const waiting = stepStatus(1);
+      const stopped = vi.spyOn(AbortController.prototype, 'abort');
 
       stop();
+      vi.advanceTimersByTime(START_WAIT_MS);
 
-      expect(vi.getTimerCount()).toBe(0);
+      expect(stopped).toHaveBeenCalledTimes(2);
+      expect(waiting.textContent).toBe('');
+      stopped.mockRestore();
     });
   });
 
