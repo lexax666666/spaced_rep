@@ -40,3 +40,9 @@
   border-color: var(--text);
   font-weight: var(--font-weight-semibold, 600);
 }
+
+/* While a card's ratings are being saved, and once they are. */
+.rating:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

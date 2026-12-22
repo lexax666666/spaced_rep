@@ -1,6 +1,6 @@
 import type { CardsPreviewSource, StudyData } from '../../src/contract';
 import { NOT_STARTED, START_WAIT_MS } from '../shared/step-frame';
-import { type CardRatings, renderStudy, suggestedRating, toStudyData } from './render';
+import { type CardOutcome, type CardRatings, renderStudy, suggestedRating, toStudyData } from './render';
 
 const VERSION_ID = '01a25bfd-847a-7652-a645-18165e978143';
 const DECK = { id: '01a25bfd-847a-7652-a645-000000000001', name: 'Spanish' };
@@ -111,6 +111,9 @@ describe('renderStudy', () => {
   /** The user presses a rating under the step at this place. */
   const rate = (index: number, rating: 'again' | 'hard' | 'good' | 'easy'): void =>
     (steps()[index]?.querySelector(`button.rating-${rating}`) as HTMLButtonElement).click();
+  /** Whoever takes a card's ratings, answering the same way every time. */
+  const rated = (outcome: CardOutcome) =>
+    vi.fn<(ratings: CardRatings) => Promise<CardOutcome>>().mockResolvedValue(outcome);
   /** Lets the promise a rating was handed over with settle. */
   const settle = async (): Promise<void> => {
     await Promise.resolve();
@@ -308,8 +311,8 @@ describe('renderStudy', () => {
       expect(chosen(1)).toEqual(['Hard']);
     });
 
-    it('should hand over the ratings of a card once every step that was asked has one, in the order asked', () => {
-      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+    it('should send on the ratings of a card once every step that was asked has one, in the order asked', () => {
+      const onCardRated = rated('saved');
       stop = renderStudy(root, study, { onCardRated });
       button('next').click();
 
@@ -330,8 +333,8 @@ describe('renderStudy', () => {
       });
     });
 
-    it('should hand over only the steps that were asked, not the notes', () => {
-      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+    it('should send on only the steps that were asked, not the notes', () => {
+      const onCardRated = rated('saved');
       stop = renderStudy(root, study, { onCardRated });
 
       fromStep(1, { type: 'finish', score: 0 });
@@ -340,11 +343,89 @@ describe('renderStudy', () => {
       expect(onCardRated).toHaveBeenCalledWith({ cardId: 'card-ir', steps: [{ stepId: 's2', rating: 'AGAIN', score: 0 }] });
     });
 
-    it('should hand the ratings over again when one is changed', () => {
-      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+    it('should only say the card is rated when nobody takes the ratings', () => {
+      stop = renderStudy(root, study);
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'good');
+
+      expect(status()).toBe('Every step that was due is rated.');
+    });
+  });
+
+  describe('saving a card', () => {
+    it('should lock the ratings and the way to other cards while the ratings are on their way', () => {
+      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<CardOutcome>>(() => new Promise(() => undefined));
       stop = renderStudy(root, study, { onCardRated });
       fromStep(1, { type: 'finish', score: 1 });
+
       rate(1, 'good');
+      rate(1, 'easy');
+
+      expect(status()).toBe('Saving your ratings…');
+      expect(ratingButtons(1).every((each) => each.disabled)).toBe(true);
+      expect([button('start-over').disabled, button('previous').disabled, button('next').disabled]).toEqual([true, true, true]);
+      // The second press came while saving: it changed nothing and sent nothing.
+      expect(chosen(1)).toEqual(['Good']);
+      expect(onCardRated).toHaveBeenCalledTimes(1);
+    });
+
+    it('should say the card is saved, keep its ratings as they are, and open the way to the next card', async () => {
+      const onCardRated = rated('saved');
+      stop = renderStudy(root, study, { onCardRated });
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'good');
+      await settle();
+
+      expect(status()).toBe('Saved.');
+      expect(ratingButtons(1).every((each) => each.disabled)).toBe(true);
+      expect(button('start-over').hidden).toBe(true);
+      expect(button('next').disabled).toBe(false);
+
+      rate(1, 'easy');
+      expect(chosen(1)).toEqual(['Good']);
+      expect(onCardRated).toHaveBeenCalledTimes(1);
+    });
+
+    it('should say so when the card that was saved is the last one', async () => {
+      stop = renderStudy(root, study, { onCardRated: rated('saved') });
+      button('next').click();
+      fromStep(0, { type: 'finish', score: 1 });
+      rate(0, 'good');
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'good');
+      await settle();
+
+      expect(status()).toBe('Saved. That was the last card here.');
+    });
+
+    it('should not ask a saved card again when the user comes back to it', async () => {
+      stop = renderStudy(root, study, { onCardRated: rated('saved') });
+      fromStep(1, { type: 'finish', score: 1 });
+      rate(1, 'good');
+      await settle();
+
+      button('next').click();
+      button('previous').click();
+
+      expect(frames()).toHaveLength(0);
+      expect(root.querySelector('.frame-note')?.textContent).toBe('This card is reviewed and saved.');
+      expect(button('start-over').hidden).toBe(true);
+      expect(status()).toBe('');
+    });
+
+    it('should say the ratings were handed to the assistant when it saves them instead, and let them be changed', async () => {
+      const onCardRated = rated('handed-over');
+      stop = renderStudy(root, study, { onCardRated });
+      fromStep(1, { type: 'finish', score: 1 });
+
+      rate(1, 'good');
+      await settle();
+
+      expect(status()).toBe('Every step that was due is rated. Your ratings were handed to the assistant to save.');
+      expect(ratingButtons(1).some((each) => each.disabled)).toBe(false);
 
       rate(1, 'easy');
 
@@ -352,36 +433,28 @@ describe('renderStudy', () => {
       expect(onCardRated.mock.calls[1]?.[0].steps).toEqual([{ stepId: 's2', rating: 'EASY', score: 1 }]);
     });
 
-    it('should say the ratings were handed to the assistant once it took them', async () => {
-      stop = renderStudy(root, study, { onCardRated: () => Promise.resolve() });
-      fromStep(1, { type: 'finish', score: 1 });
-
-      rate(1, 'good');
-      expect(status()).toBe('Every step that was due is rated.');
-
-      await settle();
-      expect(status()).toBe('Every step that was due is rated. Your ratings were handed to the assistant to save.');
-    });
-
-    it('should say so when the assistant could not be told', async () => {
-      stop = renderStudy(root, study, { onCardRated: () => Promise.reject(new Error('refused')) });
+    it('should say why the ratings were not saved, and send them again when the user rates again', async () => {
+      const onCardRated = vi
+        .fn<(ratings: CardRatings) => Promise<CardOutcome>>()
+        .mockRejectedValueOnce(new Error('Step s2 is not due yet'))
+        .mockResolvedValueOnce('saved');
+      stop = renderStudy(root, study, { onCardRated });
       fromStep(1, { type: 'finish', score: 1 });
 
       rate(1, 'good');
       await settle();
 
-      expect(status()).toBe('Every step that was due is rated. The assistant could not be told, so tell it your ratings.');
-    });
+      expect(status()).toBe('Your ratings were not saved (Step s2 is not due yet). Choose a rating to try again.');
+      expect(root.querySelector('.status')?.classList.contains('status-error')).toBe(true);
+      expect(ratingButtons(1).some((each) => each.disabled)).toBe(false);
+      expect(button('start-over').disabled).toBe(false);
 
-    it('should not write over another card with the news of a card that is no longer on screen', async () => {
-      stop = renderStudy(root, study, { onCardRated: () => Promise.resolve() });
-      fromStep(1, { type: 'finish', score: 1 });
       rate(1, 'good');
-
-      button('next').click();
       await settle();
 
-      expect(status()).toBe('Answer the step above.');
+      expect(onCardRated).toHaveBeenCalledTimes(2);
+      expect(status()).toBe('Saved.');
+      expect(root.querySelector('.status')?.classList.contains('status-error')).toBe(false);
     });
   });
 
@@ -402,7 +475,7 @@ describe('renderStudy', () => {
     });
 
     it('should start the card again from its first step, with no rating kept', () => {
-      const onCardRated = vi.fn<(ratings: CardRatings) => Promise<void>>().mockResolvedValue();
+      const onCardRated = rated('saved');
       stop = renderStudy(root, study, { onCardRated });
       button('next').click();
       fromStep(0, { type: 'finish', score: 1 });
