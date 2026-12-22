@@ -328,11 +328,13 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the nine tools with titles and hints', async () => {
+    it('should list the eleven tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
         'create_deck',
+        'create_step_type',
+        'create_step_type_version',
         'get_card',
         'get_step_type_version',
         'list_card_templates',
@@ -392,7 +394,7 @@ describe('MCP (e2e)', () => {
       expect(toolErrorText(result)).toBe(GENERAL_TOOL_ERROR);
       expect(JSON.stringify(result)).not.toContain('ECONNREFUSED');
       // The details go to our logs instead.
-      expect(logged).toHaveBeenCalledWith('MCP tool failed', failure);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining(failure.message));
       crash.mockRestore();
       logged.mockRestore();
     });
@@ -804,6 +806,164 @@ describe('MCP (e2e)', () => {
             arguments: { deckId: deck, cardId: '00000000-0000-7000-8000-000000000000', steps },
           });
           expect(toolErrorText(result)).toBe('Card not found');
+        }
+      });
+    });
+
+    describe('Writing step types', () => {
+      const typing = {
+        name: 'Typing',
+        description: 'Shows a word and asks for it to be typed',
+        html: '<input id="answer">',
+        css: 'input { font-size: 2rem }',
+        js: 'function render({ data, root, step }) {}',
+        fieldSchema: { type: 'object', required: ['word'], properties: { word: { type: 'string' } } },
+        sampleData: { word: 'hola' },
+      };
+      type StepTypeAnswer = {
+        id: string;
+        name: string;
+        builtIn: boolean;
+        latestVersion: { id: string; version: number };
+      };
+      const ownStepTypes = async (): Promise<StepTypeAnswer[]> =>
+        toolJson<StepTypeAnswer[]>(await client.callTool({ name: 'list_step_types', arguments: {} })).filter(
+          (stepType) => !stepType.builtIn,
+        );
+
+      it('should describe create_step_type so a model can fill it in', async () => {
+        const { tools } = await client.listTools();
+        const createStepType = tools.find((tool) => tool.name === 'create_step_type');
+        const createVersion = tools.find((tool) => tool.name === 'create_step_type_version');
+
+        expect(Object.keys(createStepType?.inputSchema.properties ?? {}).sort()).toEqual([
+          'css',
+          'description',
+          'dryRun',
+          'fieldSchema',
+          'html',
+          'js',
+          'name',
+          'permissions',
+          'sampleData',
+        ]);
+        // What has a default is not asked for.
+        expect([...(createStepType?.inputSchema.required ?? [])].sort()).toEqual([
+          'fieldSchema',
+          'js',
+          'name',
+          'sampleData',
+        ]);
+        expect([...(createVersion?.inputSchema.required ?? [])].sort()).toEqual([
+          'expectedVersion',
+          'fieldSchema',
+          'js',
+          'sampleData',
+          'stepTypeId',
+        ]);
+        expect(createStepType?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+      });
+
+      it('should check a step type with dryRun and save nothing, also with the longest code', async () => {
+        const checked = toolJson(
+          await client.callTool({
+            name: 'create_step_type',
+            arguments: { ...typing, css: 'c'.repeat(100_000), dryRun: true },
+          }),
+        );
+
+        expect(checked).toEqual({ dryRun: true, stepType: null });
+        expect(await ownStepTypes()).toEqual([]);
+      });
+
+      it('should save a step type, list it as the user\'s own, return its code, and build a card from it', async () => {
+        const saved = toolJson<{ dryRun: boolean; stepType: StepTypeAnswer }>(
+          await client.callTool({ name: 'create_step_type', arguments: typing }),
+        );
+
+        expect(saved.dryRun).toBe(false);
+        expect(saved.stepType).toMatchObject({ name: 'Typing', builtIn: false, latestVersion: { version: 1 } });
+        expect(await ownStepTypes()).toMatchObject([{ id: saved.stepType.id, name: 'Typing' }]);
+
+        const version = toolJson<Record<string, unknown>>(
+          await client.callTool({
+            name: 'get_step_type_version',
+            arguments: { versionId: saved.stepType.latestVersion.id },
+          }),
+        );
+        expect(version).toMatchObject({ html: typing.html, css: typing.css, js: typing.js });
+
+        const deckId = toolJson<{ id: string }>(
+          await client.callTool({ name: 'create_deck', arguments: { name: 'Typed words' } }),
+        ).id;
+        const cards = toolJson<{ cards: number }>(
+          await client.callTool({
+            name: 'create_cards',
+            arguments: {
+              deckId,
+              cards: [
+                {
+                  steps: [
+                    { stepTypeVersionId: saved.stepType.latestVersion.id, label: 'Type it', data: { word: 'gato' } },
+                  ],
+                },
+              ],
+            },
+          }),
+        );
+        expect(cards.cards).toBe(1);
+      });
+
+      it('should refuse a name the user already has, with a sentence that offers both ways out', async () => {
+        const result = await client.callTool({
+          name: 'create_step_type',
+          arguments: { ...typing, name: 'TYPING' },
+        });
+
+        expect(toolErrorText(result)).toBe(
+          'You already have a step type named "Typing". Add a new version to it with create_step_type_version, or pick a different name.',
+        );
+      });
+
+      it('should add version 2, and refuse a second change based on version 1', async () => {
+        const [stepType] = await ownStepTypes();
+        const change = {
+          stepTypeId: stepType.id,
+          expectedVersion: 1,
+          css: 'input { font-size: 3rem }',
+          js: typing.js,
+          fieldSchema: typing.fieldSchema,
+          sampleData: typing.sampleData,
+        };
+
+        const second = toolJson<{ id: string; stepTypeId: string; version: number }>(
+          await client.callTool({ name: 'create_step_type_version', arguments: change }),
+        );
+        expect(second).toMatchObject({ stepTypeId: stepType.id, version: 2 });
+        expect((await ownStepTypes())[0].latestVersion).toMatchObject({ id: second.id, version: 2 });
+
+        const stale = await client.callTool({ name: 'create_step_type_version', arguments: change });
+        expect(toolErrorText(stale)).toBe(
+          'Version 2 is the newest, not version 1. Read version 2 and base the change on it',
+        );
+      });
+
+      it("should answer a new version of a built-in type, or of another user's, as not found", async () => {
+        const builtIn = await pool.query<{ id: string }>(
+          `SELECT id FROM step_types WHERE name = 'FLASH_CARD_GENERAL' AND user_id IS NULL`,
+        );
+        const others = await pool.query<{ id: string }>(
+          `INSERT INTO step_types (user_id, name)
+           SELECT id, 'Not yours' FROM users WHERE id <> $1 LIMIT 1 RETURNING id`,
+          [userId],
+        );
+
+        for (const stepTypeId of [builtIn.rows[0].id, others.rows[0].id]) {
+          const result = await client.callTool({
+            name: 'create_step_type_version',
+            arguments: { stepTypeId, expectedVersion: 1, js: 'x', fieldSchema: {}, sampleData: {} },
+          });
+          expect(toolErrorText(result)).toBe('Step type not found');
         }
       });
     });

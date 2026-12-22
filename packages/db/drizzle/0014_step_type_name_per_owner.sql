@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "step_types_owner_name_unique" ON "step_types" USING btree ("user_id",lower("name")) WHERE "step_types"."user_id" is not null;

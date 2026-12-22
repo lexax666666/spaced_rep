@@ -6,7 +6,11 @@ import {
 } from '@nestjs/common';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { firstValueFrom } from 'rxjs';
-import { GENERAL_TOOL_ERROR, ToolErrorFilter } from './tool-error.filter';
+import {
+  GENERAL_TOOL_ERROR,
+  MAX_LOGGED_ERROR_LENGTH,
+  ToolErrorFilter,
+} from './tool-error.filter';
 
 describe('ToolErrorFilter', () => {
   const filter = new ToolErrorFilter();
@@ -42,18 +46,37 @@ describe('ToolErrorFilter', () => {
   it('should hide and log a 500', async () => {
     const crash = new InternalServerErrorException('password authentication failed');
     expect(await answerTo(crash)).toEqual({ status: 'error', message: GENERAL_TOOL_ERROR });
-    expect(logged).toHaveBeenCalledWith('MCP tool failed', crash);
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining('MCP tool failed: InternalServerErrorException: password authentication failed'),
+    );
   });
 
   it('should hide and log an error that is not an HTTP exception', async () => {
     const crash = new Error('connect ECONNREFUSED 10.0.0.5:5432');
     expect(await answerTo(crash)).toEqual({ status: 'error', message: GENERAL_TOOL_ERROR });
-    expect(logged).toHaveBeenCalledWith('MCP tool failed', crash);
+    expect(logged).toHaveBeenCalledWith(
+      expect.stringContaining('MCP tool failed: Error: connect ECONNREFUSED 10.0.0.5:5432'),
+    );
   });
 
   it('should hide a thrown value that is not an error', async () => {
     expect(await answerTo('boom')).toEqual({ status: 'error', message: GENERAL_TOOL_ERROR });
-    expect(logged).toHaveBeenCalledWith('MCP tool failed', 'boom');
+    expect(logged).toHaveBeenCalledWith('MCP tool failed: boom');
+  });
+
+  it('should log the start of a very long error and the reason behind it, not all of it', async () => {
+    // A failed query carries its values, which can be a step type's whole code.
+    const crash = new Error(`Failed query: insert into step_type_versions ${'x'.repeat(300_000)}`, {
+      cause: new Error('deadlock detected'),
+    });
+
+    await answerTo(crash);
+
+    const [line] = logged.mock.calls[0] as [string];
+    expect(line.length).toBeLessThan(MAX_LOGGED_ERROR_LENGTH + 500);
+    expect(line).toContain('Failed query: insert into step_type_versions');
+    expect(line).toMatch(/\(\d{6} characters in all\)/);
+    expect(line).toContain('deadlock detected');
   });
 
   it('should pass an MCP protocol error on unchanged', async () => {

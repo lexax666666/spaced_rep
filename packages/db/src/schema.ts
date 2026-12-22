@@ -183,6 +183,10 @@ export const cards = pgTable(
   ],
 );
 
+// The index that makes a user's step type names unique; the api reads the
+// name from a failed insert to tell that failure from any other.
+export const STEP_TYPES_OWNER_NAME_UNIQUE = 'step_types_owner_name_unique';
+
 // What kind of thing a step is: who owns it and what it is for. Built-in types
 // have no owner and every user can use them.
 // Its code lives in step_type_versions; the current version is the highest one.
@@ -205,6 +209,12 @@ export const stepTypes = pgTable(
     uniqueIndex('step_types_built_in_name_unique')
       .on(table.name)
       .where(sql`${table.userId} is null`),
+    // A user's own types are found by name too, so a name is used once per
+    // owner. lower(): "Cloze" and "cloze" are one name to a person and to an
+    // AI. A user may still name a type like a built-in one.
+    uniqueIndex(STEP_TYPES_OWNER_NAME_UNIQUE)
+      .on(table.userId, sql`lower(${table.name})`)
+      .where(sql`${table.userId} is not null`),
   ],
 );
 
