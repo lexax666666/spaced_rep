@@ -309,11 +309,11 @@ describe('FsrsSchedulerService', () => {
       };
 
       it.each([
-        ['Again', Rating.Again],
-        ['Hard', Rating.Hard],
+        ['Again', Rating.Again, 1],
+        ['Hard', Rating.Hard, 6],
       ] as const)(
         'should keep a Learning card minutes away when rated %s, whatever its stability',
-        (_name, rating) => {
+        (_name, rating, expectedMinutes) => {
           const result = service.schedule(
             defaultConfig,
             learningCard,
@@ -322,12 +322,12 @@ describe('FsrsSchedulerService', () => {
           );
 
           // The delay comes from the learning steps (1 minute, then 10), not
-          // from the stability formula.
+          // from the stability formula: Again waits for the first step, Hard
+          // for halfway between the two, rounded up.
           const minutes =
             (result.card.due.getTime() - baseDate.getTime()) / 1000 / 60;
           expect(result.card.state).toBe(State.Learning);
-          expect(minutes).toBeGreaterThan(0);
-          expect(minutes).toBeLessThan(20);
+          expect(minutes).toBe(expectedMinutes);
           expect(result.card.scheduled_days).toBe(0);
         },
       );
