@@ -955,6 +955,158 @@ describe('App (e2e)', () => {
     });
   });
 
+  describe('Reviews', () => {
+    let reviewDeckId: string;
+    let cardId: string;
+    let yoId: string;
+    let ellosId: string;
+    const authed = (req: request.Test) =>
+      req.set('Authorization', `Bearer ${accessToken}`);
+    const postReview = (card: string, body: unknown, deck = reviewDeckId) =>
+      authed(
+        request(app.getHttpServer()).post(
+          `/decks/${deck}/cards/${card}/reviews`,
+        ),
+      ).send(body as object);
+    const dueCards = async () =>
+      (
+        await authed(
+          request(app.getHttpServer()).get(`/decks/${reviewDeckId}/due-cards`),
+        ).expect(200)
+      ).body as {
+        total: number;
+        cards: { id: string; steps: { id: string; show: string }[] }[];
+      };
+
+    beforeAll(async () => {
+      const deck = await authed(request(app.getHttpServer()).post('/decks'))
+        .send({
+          name: 'Review Test Deck',
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
+        })
+        .expect(201);
+      reviewDeckId = deck.body.id;
+
+      const card = await authed(
+        request(app.getHttpServer()).post(`/decks/${reviewDeckId}/cards`),
+      )
+        .send({
+          steps: ['yo', 'ellos'].map((label) => ({
+            stepTypeVersionId: flashCardVersionId,
+            label,
+            data: { text: label },
+          })),
+        })
+        .expect(201);
+      cardId = card.body.id;
+      [yoId, ellosId] = (card.body.steps as { id: string }[]).map(
+        (step) => step.id,
+      );
+    });
+
+    it('POST /decks/:deckId/cards/:cardId/reviews — should reschedule only the step that was rated', async () => {
+      const res = await postReview(cardId, {
+        steps: [{ stepId: yoId, rating: 'EASY', score: 1 }],
+      }).expect(201);
+
+      const [yo, ellos] = res.body.steps;
+      expect(yo).toMatchObject({ id: yoId, lastRating: 'EASY', reviewCount: 1 });
+      expect(new Date(yo.nextReviewAt).getTime()).toBeGreaterThan(Date.now());
+      expect(ellos).toMatchObject({
+        id: ellosId,
+        lastRating: null,
+        nextReviewAt: null,
+        reviewCount: 0,
+      });
+      // "ellos" is still new, so the card has no date yet and stays due.
+      expect(res.body.card).toMatchObject({
+        id: cardId,
+        lastRating: 'EASY',
+        nextReviewAt: null,
+      });
+    });
+
+    it('GET /decks/:deckId/due-cards — should then ask the unrated step and show the rated one as a note', async () => {
+      const due = await dueCards();
+
+      expect(due.cards).toHaveLength(1);
+      expect(due.cards[0].steps).toMatchObject([
+        { id: yoId, show: 'note' },
+        { id: ellosId, show: 'ask' },
+      ]);
+    });
+
+    it('POST /decks/:deckId/cards/:cardId/reviews — should return 400 for a step that is not due, and change nothing', async () => {
+      const res = await postReview(cardId, {
+        steps: [
+          { stepId: yoId, rating: 'GOOD' },
+          { stepId: ellosId, rating: 'GOOD' },
+        ],
+      }).expect(400);
+
+      expect(res.body.message).toBe(`Step ${yoId} is not due yet`);
+      expect((await dueCards()).cards[0].steps).toMatchObject([
+        { id: yoId, show: 'note' },
+        { id: ellosId, show: 'ask' },
+      ]);
+    });
+
+    it("POST /decks/:deckId/cards/:cardId/reviews — should take the card off the due list once its last step is rated", async () => {
+      const res = await postReview(cardId, {
+        steps: [{ stepId: ellosId, rating: 'GOOD' }],
+      }).expect(201);
+
+      // The card comes back with the soonest of its steps: "ellos", in minutes.
+      expect(res.body.card.nextReviewAt).toBe(res.body.steps[1].nextReviewAt);
+      expect(res.body.card.lastRating).toBe('GOOD');
+      expect(await dueCards()).toMatchObject({ cards: [], total: 0 });
+    });
+
+    it('POST /decks/:deckId/cards/:cardId/reviews — should return 400 for a step of another card', async () => {
+      const other = await authed(
+        request(app.getHttpServer()).post(`/decks/${reviewDeckId}/cards`),
+      )
+        .send({
+          steps: [
+            {
+              stepTypeVersionId: flashCardVersionId,
+              label: 'other',
+              data: { text: 'other' },
+            },
+          ],
+        })
+        .expect(201);
+
+      const res = await postReview(other.body.id, {
+        steps: [{ stepId: ellosId, rating: 'GOOD' }],
+      }).expect(400);
+
+      expect(res.body.message).toBe(
+        `Step ${ellosId} does not belong to this card`,
+      );
+    });
+
+    it.each([
+      ['no steps', { steps: [] }],
+      ['a rating that does not exist', { steps: [{ stepId: 'x', rating: 'PERFECT' }] }],
+      ['no body', {}],
+    ])(
+      'POST /decks/:deckId/cards/:cardId/reviews — should return 400 for %s',
+      async (_name, body) => {
+        await postReview(cardId, body).expect(400);
+      },
+    );
+
+    it('POST /decks/:deckId/cards/:cardId/reviews — should return 404 for a card or a deck that does not exist', async () => {
+      const body = { steps: [{ stepId: yoId, rating: 'GOOD' }] };
+      const missing = '00000000-0000-7000-8000-000000000000';
+
+      await postReview(missing, body).expect(404);
+      await postReview(cardId, body, missing).expect(404);
+    });
+  });
+
   describe('Malformed ids', () => {
     it('GET /decks/:id — should return 400 for an id that is not a UUID', async () => {
       await request(app.getHttpServer())
@@ -967,6 +1119,14 @@ describe('App (e2e)', () => {
       await request(app.getHttpServer())
         .get('/decks/not-a-uuid/due-cards')
         .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+    });
+
+    it('POST /decks/:deckId/cards/:cardId/reviews — should return 400 for a card id that is not a UUID', async () => {
+      await request(app.getHttpServer())
+        .post(`/decks/${deckId}/cards/abc/reviews`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ steps: [] })
         .expect(400);
     });
 
@@ -1153,6 +1313,13 @@ describe('App (e2e)', () => {
     it('GET /decks/:deckId/due-cards — should return 401 without token', async () => {
       await request(app.getHttpServer())
         .get('/decks/some-id/due-cards')
+        .expect(401);
+    });
+
+    it('POST /decks/:deckId/cards/:cardId/reviews — should return 401 without token', async () => {
+      await request(app.getHttpServer())
+        .post('/decks/some-id/cards/some-card/reviews')
+        .send({ steps: [] })
         .expect(401);
     });
 

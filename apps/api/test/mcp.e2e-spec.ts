@@ -349,7 +349,7 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the fourteen tools with titles and hints', async () => {
+    it('should list the fifteen tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
@@ -365,6 +365,7 @@ describe('MCP (e2e)', () => {
         'list_step_types',
         'preview_cards',
         'preview_step',
+        'submit_review',
         'update_card',
       ]);
       for (const tool of tools) {
@@ -437,6 +438,8 @@ describe('MCP (e2e)', () => {
       // Cards are shown before they are saved, and a new step type is asked about first.
       expect(MCP_INSTRUCTIONS).toContain('preview_cards');
       expect(MCP_INSTRUCTIONS).toContain('ask before writing a new one');
+      expect(MCP_INSTRUCTIONS).toContain('submit_review');
+      expect(MCP_INSTRUCTIONS).toContain('rate that step themselves');
     });
 
     it('should name in the instructions only tools that exist', async () => {
@@ -685,6 +688,18 @@ describe('MCP (e2e)', () => {
     });
 
     describe('Studying', () => {
+      // Its own user: with these calls the shared one would pass the rate limit.
+      let study: Client;
+
+      beforeAll(async () => {
+        const signedIn = await signInThroughOAuth(`study-${Date.now()}@example.com`);
+        study = await connect(signedIn.token);
+      });
+
+      afterAll(async () => {
+        await study?.close();
+      });
+
       interface DueAnswer {
         deck: { id: string; name: string };
         cards: {
@@ -695,10 +710,10 @@ describe('MCP (e2e)', () => {
         total: number;
       }
       const newDeck = async (name: string) =>
-        toolJson<{ id: string }>(await client.callTool({ name: 'create_deck', arguments: { name } })).id;
+        toolJson<{ id: string }>(await study.callTool({ name: 'create_deck', arguments: { name } })).id;
 
       it('should list get_due_cards as a tool that only reads', async () => {
-        const { tools } = await client.listTools();
+        const { tools } = await study.listTools();
         const tool = tools.find((candidate) => candidate.name === 'get_due_cards');
 
         expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
@@ -707,11 +722,11 @@ describe('MCP (e2e)', () => {
 
       it('should return the due cards of a deck with every step of a new card to ask', async () => {
         const deckId = await newDeck('Due deck');
-        const first = await addFlashcard(client, deckId, 'el perro', 'the dog');
-        const second = await addFlashcard(client, deckId, 'el gato', 'the cat');
+        const first = await addFlashcard(study, deckId, 'el perro', 'the dog');
+        const second = await addFlashcard(study, deckId, 'el gato', 'the cat');
 
         const due = toolJson<DueAnswer>(
-          await client.callTool({ name: 'get_due_cards', arguments: { deckId } }),
+          await study.callTool({ name: 'get_due_cards', arguments: { deckId } }),
         );
 
         expect(due.deck).toEqual({ id: deckId, name: 'Due deck' });
@@ -735,23 +750,106 @@ describe('MCP (e2e)', () => {
 
       it('should return no more cards than the limit', async () => {
         const deckId = await newDeck('Limited due deck');
-        await addFlashcard(client, deckId, 'uno', 'one');
-        await addFlashcard(client, deckId, 'dos', 'two');
+        await addFlashcard(study, deckId, 'uno', 'one');
+        await addFlashcard(study, deckId, 'dos', 'two');
 
         const due = toolJson<DueAnswer>(
-          await client.callTool({ name: 'get_due_cards', arguments: { deckId, limit: 1 } }),
+          await study.callTool({ name: 'get_due_cards', arguments: { deckId, limit: 1 } }),
         );
 
         expect(due.cards).toHaveLength(1);
         expect(due.total).toBe(2);
       });
 
+      it('should list submit_review as a tool that writes', async () => {
+        const { tools } = await study.listTools();
+        const tool = tools.find((candidate) => candidate.name === 'submit_review');
+
+        expect(tool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+        expect(tool?.inputSchema.required?.sort()).toEqual(['cardId', 'deckId', 'steps']);
+      });
+
+      it('should save a review and take the card off the due list', async () => {
+        interface ReviewAnswer {
+          cardId: string;
+          deckId: string;
+          rating: string;
+          nextReviewAt: string | null;
+          steps: { id: string; label: string; rated: boolean; nextReviewAt: string | null }[];
+        }
+        const deckId = await newDeck('Study deck');
+        const dog = await addFlashcard(study, deckId, 'el perro', 'the dog');
+        const cat = await addFlashcard(study, deckId, 'el gato', 'the cat');
+        const before = toolJson<DueAnswer>(
+          await study.callTool({ name: 'get_due_cards', arguments: { deckId } }),
+        );
+        const dogStep = before.cards[0].steps[0];
+
+        const answer = toolJson<ReviewAnswer>(
+          await study.callTool({
+            name: 'submit_review',
+            arguments: { deckId, cardId: dog, steps: [{ stepId: dogStep.id, rating: 'GOOD', score: 1 }] },
+          }),
+        );
+
+        expect(answer).toMatchObject({ cardId: dog, deckId, rating: 'GOOD' });
+        expect(answer.steps).toEqual([
+          { id: dogStep.id, label: 'Flashcard', rated: true, nextReviewAt: expect.any(String) },
+        ]);
+        // One step, so the card comes back when that step does.
+        expect(answer.nextReviewAt).toBe(answer.steps[0].nextReviewAt);
+        expect(new Date(answer.nextReviewAt as string).getTime()).toBeGreaterThan(Date.now());
+        expect(answer).not.toHaveProperty('userId');
+
+        const after = toolJson<DueAnswer>(
+          await study.callTool({ name: 'get_due_cards', arguments: { deckId } }),
+        );
+        expect(after.total).toBe(1);
+        expect(after.cards.map((card) => card.id)).toEqual([cat]);
+
+        const { rows } = await pool.query<{ rating: string; score: number; before_fsrs_state: string }>(
+          'SELECT rating, score, before_fsrs_state FROM review_step_results WHERE step_id = $1',
+          [dogStep.id],
+        );
+        expect(rows).toEqual([{ rating: 'GOOD', score: 1, before_fsrs_state: 'NEW' }]);
+      });
+
+      it('should refuse the same review sent again, a step of another card and a card that is not the user\'s', async () => {
+        const deckId = await newDeck('Refusals deck');
+        const dog = await addFlashcard(study, deckId, 'el perro', 'the dog');
+        const cat = await addFlashcard(study, deckId, 'el gato', 'the cat');
+        const due = toolJson<DueAnswer>(
+          await study.callTool({ name: 'get_due_cards', arguments: { deckId } }),
+        );
+        const stepOf = (cardId: string) => due.cards.find((card) => card.id === cardId)!.steps[0].id;
+        const review = (cardId: string, stepId: string, deck = deckId) =>
+          study.callTool({
+            name: 'submit_review',
+            arguments: { deckId: deck, cardId, steps: [{ stepId, rating: 'GOOD' }] },
+          });
+        await review(dog, stepOf(dog));
+
+        expect(toolErrorText(await review(dog, stepOf(dog)))).toBe(`Step ${stepOf(dog)} is not due yet`);
+        expect(toolErrorText(await review(cat, stepOf(dog)))).toBe(
+          `Step ${stepOf(dog)} does not belong to this card`,
+        );
+        expect(toolErrorText(await review(cat, stepOf(cat), await someoneElsesDeck()))).toBe('Deck not found');
+        expect(
+          (
+            await study.callTool({
+              name: 'submit_review',
+              arguments: { deckId, cardId: cat, steps: [{ stepId: stepOf(cat), rating: 'PERFECT' }] },
+            })
+          ).isError,
+        ).toBe(true);
+      });
+
       it("should refuse a deck that is not the user's, and a limit that is too large", async () => {
-        const notMine = await client.callTool({
+        const notMine = await study.callTool({
           name: 'get_due_cards',
           arguments: { deckId: await someoneElsesDeck() },
         });
-        const tooMany = await client.callTool({
+        const tooMany = await study.callTool({
           name: 'get_due_cards',
           arguments: { deckId: await newDeck('Too many'), limit: 51 },
         });
