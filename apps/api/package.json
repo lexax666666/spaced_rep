@@ -18,7 +18,7 @@
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
-    "@nestjs/common": "11.1.10",
+    "@nestjs/common": "12.7.3",
     "@nestjs/config": "4.0.2",
     "@nestjs/core": "11.1.10",
     "@nestjs/jwt": "11.0.2",
