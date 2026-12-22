@@ -8,8 +8,13 @@ iframe next to a tool's result.
   `App` from `@modelcontextprotocol/ext-apps`; `render.ts` draws the cards.
 - `views/step-preview/`: the page for `preview_step`. It shows one step, drawn
   by its step type's code in a frame of its own inside the page.
-- `views/shared/`: the theme, and the page helpers both views use. A folder
-  under `views/` without an `index.html` is not a view.
+- `views/cards-preview/`: the page for `preview_cards`. It plays cards before
+  they are saved: one card at a time, and on a card one step at a time, each
+  step in a frame of its own. A card drawn by code that is not saved waits for
+  the user to press Run the cards.
+- `views/shared/`: the theme, the page helpers the views use, and
+  `step-frame.ts`, which puts a step in its frame and talks to it for both
+  previews. A folder under `views/` without an `index.html` is not a view.
 - `src/step-frame/`: how a step type's code is run, wherever a step is shown.
   It imports nothing from the views, so the web app can use the same files.
   - `document.ts`: `buildStepDocument(code)`, the document for the frame. The
@@ -23,7 +28,8 @@ iframe next to a tool's result.
     them with.
 - `src/contract.ts`: each view's `ui://` URI, the MIME type, and the shape of
   each tool's `structuredContent`, shared with the api.
-- `src/index.ts`: the contract plus `CARDS_VIEW_HTML` and `STEP_PREVIEW_HTML`.
+- `src/index.ts`: the contract plus `CARDS_VIEW_HTML`, `STEP_PREVIEW_HTML` and
+  `CARDS_PREVIEW_HTML`.
   Importing it reads the built pages, so code that needs only the contract
   imports `@repo/mcp-ui/contract`.
 
@@ -32,7 +38,7 @@ iframe next to a tool's result.
 into `dist/views/<name>/index.html`, then compiles `src/` for the api. The
 pages load nothing from outside, so their CSP needs no extra domains.
 `pnpm dev` rebuilds the cards view on change; `VIEW=step-preview pnpm dev`
-the other.
+or `VIEW=cards-preview pnpm dev` another.
 
 ## The frame a step runs in
 

@@ -19,14 +19,22 @@ import {
 } from '../repositories/steps.dao';
 import { DecksDao } from '../repositories/decks.dao';
 import { CardTemplatesDao } from '../repositories/card-templates.dao';
-import { StepTypesDao } from '../repositories/step-types.dao';
+import {
+  StepTypesDao,
+  type UsableVersion,
+} from '../repositories/step-types.dao';
 import { IdempotencyKeysDao } from '../repositories/idempotency-keys.dao';
 import {
   CreateCardDto,
   CreateCardsBatchDto,
+  MAX_PREVIEW_CODE_LENGTH,
+  MAX_PREVIEW_SOURCES,
+  type PreviewCards,
+  type PreviewCardsDto,
   UpdateCardDto,
   createCardSchema,
   createCardsBatchSchema,
+  previewCardsSchema,
   updateCardSchema,
 } from './cards.dto';
 import { isUniqueViolation } from '../common/db-errors';
@@ -58,6 +66,20 @@ const idempotencyKeySchema = z.object({
 });
 
 type BatchCard = { steps: { id?: string; stepTypeVersionId: string }[] };
+
+/** Cards checked for a preview, with what is needed to draw them. Nothing in it was saved. */
+export interface CheckedCardsPreview {
+  /** The deck the cards are meant for, when the request named one. */
+  deck: { id: string; name: string } | null;
+  /** The cards as sent, checked the way a save checks them. */
+  cards: PreviewCards['cards'];
+  /** The saved versions the steps name, each once, with its code. */
+  versions: UsableVersion[];
+  /** The drafts the steps name. */
+  drafts: PreviewCards['drafts'];
+  /** How many drafts were sent that no step names. They are left out. */
+  unusedDrafts: number;
+}
 
 export interface CardsPage {
   deck: Deck;
@@ -185,6 +207,106 @@ export class CardsService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Checks cards the way a save does and returns what is needed to show them:
+   * the code of every step type version they name, and the drafts they use.
+   * A draft is step type code that is not saved, sent with the cards. Saves
+   * nothing.
+   */
+  async previewMany(
+    userId: string,
+    dto: PreviewCardsDto | undefined,
+  ): Promise<CheckedCardsPreview> {
+    const input = parseWith(previewCardsSchema, dto);
+    const drafts = this.draftsInUse(input);
+
+    const versionIds = new Set(
+      input.cards.flatMap((card) =>
+        card.steps.flatMap((step) =>
+          // Postgres reads a UUID in either case, so compare them in one.
+          step.stepTypeVersionId ? [step.stepTypeVersionId.toLowerCase()] : [],
+        ),
+      ),
+    );
+    const sources = versionIds.size + drafts.length;
+    if (sources > MAX_PREVIEW_SOURCES) {
+      throw new BadRequestException(
+        `These cards are drawn by ${sources} step type versions and drafts, and a preview carries at most ${MAX_PREVIEW_SOURCES}. Preview fewer cards at a time`,
+      );
+    }
+
+    const deck = input.deckId
+      ? await this.decksDao.getDeckForUser(userId, input.deckId)
+      : null;
+    if (input.deckId && !deck) {
+      throw new NotFoundException('Deck not found');
+    }
+
+    const versions = await this.stepTypesDao.getUsableVersions(userId, [
+      ...versionIds,
+    ]);
+    const usable = new Set(versions.map(({ version }) => version.id));
+    input.cards.forEach((card, cardIndex) =>
+      card.steps.forEach((step, stepIndex) => {
+        const id = step.stepTypeVersionId?.toLowerCase();
+        if (id && !usable.has(id)) {
+          throw new NotFoundException(
+            `cards[${cardIndex}].steps[${stepIndex}]: step type version not found`,
+          );
+        }
+      }),
+    );
+
+    const codeLength = [
+      ...versions.map(({ version }) => version),
+      ...drafts,
+    ].reduce(
+      (total, { html, css, js }) =>
+        total + html.length + css.length + js.length,
+      0,
+    );
+    if (codeLength > MAX_PREVIEW_CODE_LENGTH) {
+      throw new BadRequestException(
+        `The step types these cards use hold ${codeLength} characters of code together, and a preview carries at most ${MAX_PREVIEW_CODE_LENGTH}. Preview fewer cards at a time`,
+      );
+    }
+
+    return {
+      deck: deck && { id: deck.id, name: deck.name },
+      cards: input.cards,
+      versions,
+      drafts,
+      unusedDrafts: input.drafts.length - drafts.length,
+    };
+  }
+
+  /** The drafts that steps name. Throws when a name is used twice or is not there. */
+  private draftsInUse(input: PreviewCards): PreviewCards['drafts'] {
+    const byName = new Map<string, PreviewCards['drafts'][number]>();
+    input.drafts.forEach((draft, index) => {
+      if (byName.has(draft.name)) {
+        throw new BadRequestException(
+          `drafts[${index}]: another draft is named ${JSON.stringify(draft.name)}`,
+        );
+      }
+      byName.set(draft.name, draft);
+    });
+
+    const used = new Set<string>();
+    input.cards.forEach((card, cardIndex) =>
+      card.steps.forEach((step, stepIndex) => {
+        if (step.draft === undefined) return;
+        if (!byName.has(step.draft)) {
+          throw new BadRequestException(
+            `cards[${cardIndex}].steps[${stepIndex}]: no draft is named ${JSON.stringify(step.draft)}`,
+          );
+        }
+        used.add(step.draft);
+      }),
+    );
+    return input.drafts.filter((draft) => used.has(draft.name));
   }
 
   private async saveBatch(

@@ -14,11 +14,8 @@ export const MAX_STEP_LABEL_LENGTH = 200;
 // How many objects and arrays a step's data may hold one inside the other.
 export const MAX_STEP_DATA_DEPTH = 32;
 
-const stepSchema = z.object({
-  // Only on update: the id of an existing step to keep.
-  id: z.custom<string>(isUuid, 'must be a UUID').optional(),
-  // Which version of a step type draws this step. GET /step-types lists them.
-  stepTypeVersionId: z.custom<string>(isUuid, 'must be a UUID'),
+/** What a step holds besides what draws it. A preview checks these as a save does. */
+export const stepContentFields = {
   label: nonBlankText(MAX_STEP_LABEL_LENGTH),
   // What the step shows. Not yet checked against the type's field schema.
   data: z
@@ -28,6 +25,14 @@ const stepSchema = z.object({
       `must not nest deeper than ${MAX_STEP_DATA_DEPTH} levels`,
     )
     .refine((value) => !containsNul(value), 'must not contain NUL characters'),
+};
+
+const stepSchema = z.object({
+  // Only on update: the id of an existing step to keep.
+  id: z.custom<string>(isUuid, 'must be a UUID').optional(),
+  // Which version of a step type draws this step. GET /step-types lists them.
+  stepTypeVersionId: z.custom<string>(isUuid, 'must be a UUID'),
+  ...stepContentFields,
 });
 
 export const stepsSchema = z

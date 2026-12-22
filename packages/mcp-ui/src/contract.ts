@@ -1,7 +1,7 @@
 /**
  * What the api and the views agree on. A tool returns its view's data as its
- * structuredContent (list_cards: CardsViewData, preview_step: StepPreviewData),
- * and the view draws it.
+ * structuredContent (list_cards: CardsViewData, preview_step: StepPreviewData,
+ * preview_cards: CardsPreviewData), and the view draws it.
  */
 import type { StepCode, StepMode } from './step-frame/messages.js';
 
@@ -12,6 +12,9 @@ export const CARDS_VIEW_URI = 'ui://spaced-rep/cards';
 
 /** The ui:// resource that shows one step in its frame. The preview_step tool points at it. */
 export const STEP_PREVIEW_URI = 'ui://spaced-rep/step-preview';
+
+/** The ui:// resource that plays cards before they are saved. The preview_cards tool points at it. */
+export const CARDS_PREVIEW_URI = 'ui://spaced-rep/cards-preview';
 
 /** The MIME type an MCP Apps host expects for a view (ext-apps' RESOURCE_MIME_TYPE). */
 export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -56,4 +59,45 @@ export interface StepPreviewData {
   seed: number;
   mode: StepMode;
   saved: { versionId: string; version: number } | null;
+}
+
+/**
+ * One step of a card to preview. source names the code that draws it: a key
+ * of CardsPreviewData.sources.
+ */
+export interface CardsPreviewStep {
+  label: string;
+  source: string;
+  data: Record<string, unknown>;
+}
+
+/**
+ * One card to preview: its steps in order. Every step of a card is drawn
+ * with the card's seed, as in a review.
+ */
+export interface CardsPreviewCard {
+  seed: number;
+  steps: CardsPreviewStep[];
+}
+
+/**
+ * The code that draws steps: a saved step type version, or a draft, which is
+ * step type code that is not saved yet. name is the step type's name, or the
+ * name the draft was given.
+ */
+export interface CardsPreviewSource {
+  name: string;
+  code: StepCode;
+  saved: { versionId: string; version: number } | null;
+}
+
+/**
+ * Cards to play before they are saved. Each source's code is sent once,
+ * however many steps it draws. deck is the deck the cards are meant for, when
+ * the call named one.
+ */
+export interface CardsPreviewData {
+  deck: { id: string; name: string } | null;
+  cards: CardsPreviewCard[];
+  sources: Record<string, CardsPreviewSource>;
 }

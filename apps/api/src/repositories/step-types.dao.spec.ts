@@ -143,6 +143,49 @@ describe('StepTypesDao', () => {
     });
   });
 
+  describe('getUsableVersions', () => {
+    it("should return versions of built-in step types and of the user's own, each with its code and its type's name", async () => {
+      await db
+        .update(stepTypeVersions)
+        .set({ html: '<p></p>', css: 'p {}', js: 'function render() {}' })
+        .where(eq(stepTypeVersions.id, builtInVersionId));
+
+      const result = await dao.getUsableVersions(userId, [
+        builtInVersionId,
+        ownVersionId,
+      ]);
+
+      const byName = new Map(
+        result.map((usable) => [usable.stepTypeName, usable.version]),
+      );
+      expect([...byName.keys()].sort()).toEqual([
+        'Chess move',
+        'FLASH_CARD_GENERAL',
+      ]);
+      expect(byName.get('FLASH_CARD_GENERAL')).toMatchObject({
+        id: builtInVersionId,
+        version: 1,
+        html: '<p></p>',
+        css: 'p {}',
+        js: 'function render() {}',
+      });
+      expect(byName.get('Chess move')?.id).toBe(ownVersionId);
+    });
+
+    it("should leave out another user's versions and unknown ids", async () => {
+      const result = await dao.getUsableVersions(userId, [
+        othersVersionId,
+        MISSING_ID,
+      ]);
+
+      expect(result).toEqual([]);
+    });
+
+    it('should return an empty list when given no ids', async () => {
+      expect(await dao.getUsableVersions(userId, [])).toEqual([]);
+    });
+  });
+
   describe('getUsableVersion', () => {
     it('should return a built-in version with its code', async () => {
       await db
