@@ -21,19 +21,19 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
-    "@modelcontextprotocol/core": "2.4.0",
-    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/core": "2.6.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@repo/eslint-config": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@types/node": "22.19.3",
-    "eslint": "10.15.0",
-    "globals": "17.14.0",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
     "happy-dom": "21.0.4",
     "typescript": "5.9.3",
-    "vite": "8.4.2",
+    "vite": "8.4.4",
     "vite-plugin-singlefile": "2.3.4",
-    "vitest": "5.1.1",
+    "vitest": "5.1.2",
     "zod": "4.6.7"
   }
 }
