@@ -1089,7 +1089,21 @@ describe('App (e2e)', () => {
 
     it.each([
       ['no steps', { steps: [] }],
-      ['a rating that does not exist', { steps: [{ stepId: 'x', rating: 'PERFECT' }] }],
+      [
+        'a rating that does not exist',
+        {
+          steps: [
+            {
+              stepId: '00000000-0000-7000-8000-000000000000',
+              rating: 'PERFECT',
+            },
+          ],
+        },
+      ],
+      [
+        'a step id that is not a UUID',
+        { steps: [{ stepId: 'x', rating: 'GOOD' }] },
+      ],
       ['no body', {}],
     ])(
       'POST /decks/:deckId/cards/:cardId/reviews — should return 400 for %s',
