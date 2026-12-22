@@ -440,6 +440,7 @@ describe('MCP (e2e)', () => {
       expect(MCP_INSTRUCTIONS).toContain('ask before writing a new one');
       expect(MCP_INSTRUCTIONS).toContain('submit_review');
       expect(MCP_INSTRUCTIONS).toContain('rate that step themselves');
+      expect(MCP_INSTRUCTIONS).toContain('one you worked out for them is not');
     });
 
     it('should name in the instructions only tools that exist', async () => {
