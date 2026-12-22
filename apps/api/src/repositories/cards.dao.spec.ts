@@ -621,6 +621,16 @@ describe('CardsDao', () => {
       ]);
     });
 
+    it('should keep cards saved in one batch in the order they were written', async () => {
+      const batch = await db.transaction((tx) =>
+        dao.insertCards({ userId: testUserId, deckId: testDeckId }, 3, tx),
+      );
+
+      const due = await dao.getDueCards(testDeckId, testUserId, NOW, 10);
+
+      expect(due.map((card) => card.id)).toEqual(batch);
+    });
+
     it('should return no more than the limit, and still count them all', async () => {
       await insertCardDue(hoursFromNow(-3));
       await insertCardDue(hoursFromNow(-2));
