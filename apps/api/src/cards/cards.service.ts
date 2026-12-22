@@ -7,8 +7,8 @@ import {
 import { DRIZZLE_DB } from '../db/database.module';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { InferSelectModel } from 'drizzle-orm';
-import { cards } from '@repo/db';
-import { CardsDao } from '../repositories/cards.dao';
+import { cards, decks } from '@repo/db';
+import { CardsDao, CardsPageRequest } from '../repositories/cards.dao';
 import { Step, StepsDao } from '../repositories/steps.dao';
 import { DecksDao } from '../repositories/decks.dao';
 import { CardTemplatesDao } from '../repositories/card-templates.dao';
@@ -19,10 +19,21 @@ import {
   createCardSchema,
   updateCardSchema,
 } from './cards.dto';
+import { toPage } from '../common/pagination';
 import { parseWith } from '../common/validation';
 
 type Card = InferSelectModel<typeof cards>;
+type Deck = InferSelectModel<typeof decks>;
 export type CardWithSteps = Card & { steps: Step[] };
+
+export interface CardsPage {
+  deck: Deck;
+  cards: CardWithSteps[];
+  /** Pass as the cursor for the next page; null on the last page. */
+  nextCursor: string | null;
+  /** How many cards the deck has in all. */
+  total: number;
+}
 
 @Injectable()
 export class CardsService {
@@ -90,6 +101,31 @@ export class CardsService {
     }
 
     const cardsList = await this.cardsDao.getCardsByDeckId(deckId, userId);
+    return this.withSteps(cardsList);
+  }
+
+  /** One page of a deck's cards, newest first, with the deck and its card count. */
+  async findPage(
+    userId: string,
+    deckId: string,
+    page: CardsPageRequest,
+  ): Promise<CardsPage> {
+    const deck = await this.decksDao.getDeckForUser(userId, deckId);
+    if (!deck) {
+      throw new NotFoundException('Deck not found');
+    }
+
+    const [rows, total] = await Promise.all([
+      this.cardsDao.getCardsPage(deckId, userId, page),
+      this.cardsDao.countCards(deckId, userId),
+    ]);
+    const { items, nextCursor } = toPage(rows, page.limit);
+
+    return { deck, cards: await this.withSteps(items), nextCursor, total };
+  }
+
+  /** Attaches each card's steps, in order, with one query for all of them. */
+  private async withSteps(cardsList: Card[]): Promise<CardWithSteps[]> {
     const allSteps = await this.stepsDao.getStepsForCards(
       cardsList.map((card) => card.id),
     );
