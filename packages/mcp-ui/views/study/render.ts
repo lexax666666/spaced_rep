@@ -1,5 +1,5 @@
-import type { CardsPreviewSource, StudyCard, StudyData, StudyStep } from '../../src/contract';
-import { STUDY_SHOWS } from '../../src/contract';
+import type { CardsPreviewSource, StudyCard, StudyData, StudyRating, StudyStep } from '../../src/contract';
+import { STUDY_RATINGS, STUDY_SHOWS } from '../../src/contract';
 import type { FinishMessage } from '../../src/step-frame/messages';
 import { toSource } from '../cards-preview/render';
 import { el, isRecord } from '../shared/dom';
@@ -53,6 +53,34 @@ export function toStudyData(value: unknown): StudyData | null {
   return { deck: { id: deck.id, name: deck.name }, cards, total, sources: Object.fromEntries(sources) };
 }
 
+/** How the user rated the steps of one card that were asked, in the order they were asked. */
+export interface CardRatings {
+  cardId: string;
+  steps: { stepId: string; rating: StudyRating; score: number | null }[];
+}
+
+export interface StudyOptions {
+  /**
+   * Called when every step of a card that was asked has a rating, and again
+   * when one of them is changed. The promise it returns says whether whoever
+   * saves the ratings was told.
+   */
+  onCardRated?: (ratings: CardRatings) => Promise<unknown>;
+}
+
+const RATING_NAMES: Record<StudyRating, string> = { AGAIN: 'Again', HARD: 'Hard', GOOD: 'Good', EASY: 'Easy' };
+
+/**
+ * The rating a step's score points at, or null when the step gave none. Only
+ * a suggestion: the user picks. It never suggests Easy, because a score says
+ * the answer was right, not that it took no effort.
+ */
+export function suggestedRating(score: number | null): StudyRating | null {
+  if (score === null) return null;
+  if (score < 0.5) return 'AGAIN';
+  return score < 0.9 ? 'HARD' : 'GOOD';
+}
+
 function captionText({ deck, cards, total }: StudyData, index: number): string {
   const place = `Card ${index + 1} of ${cards.length} · “${deck.name}”`;
   return total > cards.length ? `${place} · ${total} due in all` : place;
@@ -63,23 +91,27 @@ function answeredText({ score }: FinishMessage): string {
 }
 
 const WAITING = 'Answer the step above.';
-const doneText = (asked: number): string =>
-  asked === 1 ? 'The step that was due is answered.' : 'Every step that was due is answered.';
+const RATE = 'Rate the step above: how well did you know it?';
+const RATED = 'Every step that was due is rated.';
+const HANDED_OVER = `${RATED} Your ratings were handed to the assistant to save.`;
+const NOT_HANDED_OVER = `${RATED} The assistant could not be told, so tell it your ratings.`;
 
 /**
  * Plays a deck's due cards in root, replacing whatever was there: one card at
  * a time, with Previous and Next. On a card the steps come in their order. A
- * step that is due is asked, and the steps after it wait until it is
- * answered. A step that is not due is a note: it is shown with its answer
- * and nothing to do. So a note that comes before the step being asked shows
- * with it, and a note that comes after it shows only once it is answered: a
- * later step can give an earlier answer away.
+ * step that is due is asked; once it is answered the user rates it, and the
+ * next step to ask waits for that rating. A step that is not due is a note:
+ * it is shown with its answer and nothing to do. So a note that comes before
+ * the step being asked shows with it, and a note that comes after it shows
+ * only once it is answered: a later step can give an earlier answer away.
  *
- * Each step is drawn by its step type's code in a frame of its own.
+ * Each step is drawn by its step type's code in a frame of its own. The
+ * rating buttons are the view's, not the step's: a step's code can suggest a
+ * rating through its score and cannot give one.
  *
  * Returns a function that stops the cards.
  */
-export function renderStudy(root: HTMLElement, study: StudyData): () => void {
+export function renderStudy(root: HTMLElement, study: StudyData, options: StudyOptions = {}): () => void {
   const { cards, sources } = study;
   if (cards.length === 0) {
     root.replaceChildren(
@@ -104,24 +136,83 @@ export function renderStudy(root: HTMLElement, study: StudyData): () => void {
   let index = 0;
   // What stops the steps of the card on screen: their listeners and timers.
   let stops: (() => void)[] = [];
+  // The ratings given on the card on screen, by step id. Starting a card again clears them.
+  let ratings = new Map<string, { rating: StudyRating; score: number | null }>();
 
   const stopCard = (): void => {
     for (const stopStep of stops) stopStep();
     stops = [];
   };
 
-  /** Draws step `at` of the card under the steps before it. onAnswered is called once, for a step that is asked. */
-  const showStep = (card: StudyCard, at: number, onAnswered?: () => void): void => {
+  const askedOf = (card: StudyCard): StudyStep[] => card.steps.filter((step) => step.show === 'ask');
+
+  /** Hands the card's ratings on once every step that was asked has one, and says how that went. */
+  const report = (card: StudyCard): void => {
+    const asked = askedOf(card);
+    if (!asked.every((step) => ratings.has(step.id))) return;
+    status.textContent = RATED;
+    if (!options.onCardRated) return;
+
+    const told = options.onCardRated({
+      cardId: card.id,
+      steps: asked.map((step) => ({ stepId: step.id, ...(ratings.get(step.id) as { rating: StudyRating; score: number | null }) })),
+    });
+    const isStillShown = (): boolean => cards[index] === card && askedOf(card).every((step) => ratings.has(step.id));
+    told.then(
+      () => {
+        if (isStillShown()) status.textContent = HANDED_OVER;
+      },
+      () => {
+        if (isStillShown()) status.textContent = NOT_HANDED_OVER;
+      },
+    );
+  };
+
+  /** The four rating buttons for a step that was just answered. onFirstRating is called once. */
+  const buildRatings = (card: StudyCard, step: StudyStep, score: number | null, onFirstRating: () => void): HTMLElement => {
+    const suggested = suggestedRating(score);
+    const buttons = STUDY_RATINGS.map((rating) => {
+      const button = el('button', `pill rating rating-${rating.toLowerCase()}`, RATING_NAMES[rating]);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', 'false');
+      if (rating === suggested) button.classList.add('suggested');
+      button.addEventListener('click', () => {
+        const isFirst = !ratings.has(step.id);
+        ratings.set(step.id, { rating, score });
+        for (const other of buttons) other.setAttribute('aria-pressed', String(other === button));
+        if (isFirst) onFirstRating();
+        report(card);
+      });
+      return button;
+    });
+    const group = el('div', 'ratings', ...buttons);
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'How well did you know it?');
+    const hint = el(
+      'p',
+      'rating-hint',
+      suggested ? `How well did you know it? The step suggests ${RATING_NAMES[suggested]}.` : 'How well did you know it?',
+    );
+    return el('div', 'rate', hint, group);
+  };
+
+  /**
+   * Draws step `at` of the card under the steps before it. For a step that is
+   * asked: onAnswered is called once it is answered, and onRated once it has
+   * its first rating.
+   */
+  const showStep = (card: StudyCard, at: number, onAnswered?: () => void, onRated?: () => void): void => {
     const step = card.steps[at] as StudyStep;
     const source = sources[step.source] as CardsPreviewSource;
     const isNote = step.show === 'note';
-    const asked = card.steps.filter((other) => other.show === 'ask');
+    const asked = askedOf(card);
     const place = `Step ${asked.indexOf(step) + 1} of ${asked.length}`;
     const title = isNote ? `Note · ${step.label}` : asked.length > 1 ? `${place} · ${step.label}` : step.label;
 
     const box = el('div', 'frame-box');
     const stepStatus = el('p', 'step-status');
-    cardBox.append(el('section', isNote ? 'step note' : 'step', el('h2', 'step-name', title), box, stepStatus));
+    const section = el('section', isNote ? 'step note' : 'step', el('h2', 'step-name', title), box, stepStatus);
+    cardBox.append(section);
 
     const sayOfStep = (text: string, isError = false): void => {
       stepStatus.textContent = text;
@@ -151,6 +242,7 @@ export function renderStudy(root: HTMLElement, study: StudyData): () => void {
           if (isNote || isAnswered) return;
           isAnswered = true;
           sayOfStep(answeredText(message));
+          section.append(buildRatings(card, step, message.score, () => onRated?.()));
           onAnswered?.();
         },
         onError: (message) => sayOfStep(`This step's code failed: ${message}`, true),
@@ -163,26 +255,42 @@ export function renderStudy(root: HTMLElement, study: StudyData): () => void {
     });
   };
 
-  /** Shows the card's steps from `at` on: notes at once, up to and including the next step to ask. */
-  const play = (card: StudyCard, at: number): void => {
-    for (let place = at; place < card.steps.length; place += 1) {
-      if ((card.steps[place] as StudyStep).show === 'ask') {
-        status.textContent = WAITING;
-        showStep(card, place, () => play(card, place + 1));
-        return;
-      }
+  /** Shows the notes from `from` up to the next step to ask, and returns that step's place. */
+  const showNotes = (card: StudyCard, from: number): number => {
+    let place = from;
+    while (place < card.steps.length && (card.steps[place] as StudyStep).show === 'note') {
       showStep(card, place);
+      place += 1;
     }
-    status.textContent = doneText(card.steps.filter((step) => step.show === 'ask').length);
+    return place;
+  };
+
+  /** Asks the step at `place`. Past the last step there is nothing left to ask. */
+  const ask = (card: StudyCard, place: number): void => {
+    if (place >= card.steps.length) return;
+    status.textContent = WAITING;
+    let nextToAsk = card.steps.length;
+    showStep(
+      card,
+      place,
+      () => {
+        // The answer is out, so the notes after this step can show.
+        nextToAsk = showNotes(card, place + 1);
+        status.textContent = RATE;
+      },
+      () => ask(card, nextToAsk),
+    );
   };
 
   const showCard = (): void => {
     stopCard();
+    ratings = new Map();
+    const card = cards[index] as StudyCard;
     caption.textContent = captionText(study, index);
     previous.disabled = index === 0;
     next.disabled = index === cards.length - 1;
     cardBox.replaceChildren();
-    play(cards[index] as StudyCard, 0);
+    ask(card, showNotes(card, 0));
   };
 
   const go = (by: number): void => {

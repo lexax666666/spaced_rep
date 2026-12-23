@@ -12,3 +12,31 @@
 .note .frame-box {
   border-style: dotted;
 }
+
+/* Under a step that was answered: how well did you know it? */
+.rate {
+  margin-top: 8px;
+}
+
+.rating-hint {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: var(--font-text-sm-size, 13px);
+}
+
+.ratings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The rating the step's score points at: marked, not chosen. */
+.rating.suggested {
+  border-style: dashed;
+}
+
+/* The rating the user chose. */
+.rating[aria-pressed='true'] {
+  border-color: var(--text);
+  font-weight: var(--font-weight-semibold, 600);
+}

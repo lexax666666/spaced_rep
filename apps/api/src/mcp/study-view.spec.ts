@@ -107,6 +107,7 @@ describe('studyText', () => {
     expect(text).toContain('2 cards of the 5 due');
     expect(text).toContain('2 steps to ask');
     expect(text).toContain('submit_review');
+    expect(text).toContain('exactly as rated');
     expect(text).not.toContain('Spanish');
     expect(text).not.toContain('function render');
   });

@@ -136,3 +136,7 @@ export interface StudyData {
   total: number;
   sources: Record<string, CardsPreviewSource>;
 }
+
+/** The four answers to "how well did you know it?", from forgotten to effortless. */
+export const STUDY_RATINGS = ['AGAIN', 'HARD', 'GOOD', 'EASY'] as const;
+export type StudyRating = (typeof STUDY_RATINGS)[number];

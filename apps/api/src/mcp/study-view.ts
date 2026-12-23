@@ -120,8 +120,9 @@ export function studyText(data: StudyData): string {
     `Sent to the user's screen: ${count(data.cards.length, 'card')} of the ${data.total} due, ` +
       `with ${count(asked, 'step')} to ask, shown one card at a time. A step that is due is asked; ` +
       'a step that is not is shown as a note, after the step before it is answered.',
-    'The view only plays the cards: it takes no ratings and saves nothing. Ask the user how well they ' +
-      'knew each step that was asked, and save each card with submit_review; the ids are in get_due_cards.',
+    'The user rates each step that was asked with buttons in the view. The view saves nothing itself: ' +
+      'when a card is rated it passes you its ratings, where the app allows it, and you save that card with ' +
+      'submit_review exactly as rated. If no ratings reach you, ask the user for them; the ids are in get_due_cards.',
     'An app that cannot show views shows the user nothing, so ask what they see if unsure.',
   ].join(' ');
 }
