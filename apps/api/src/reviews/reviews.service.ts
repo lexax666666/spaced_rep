@@ -10,6 +10,10 @@ import { DecksDao } from '../repositories/decks.dao';
 import { ReviewLogsDao } from '../repositories/review-logs.dao';
 import { Step, StepsDao, StepSchedule } from '../repositories/steps.dao';
 import { ReviewStepResultsDao } from '../repositories/review-step-results.dao';
+import {
+  StepTypesDao,
+  type UsableVersion,
+} from '../repositories/step-types.dao';
 import { DRIZZLE_DB } from '../db/database.module';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { InferSelectModel } from 'drizzle-orm';
@@ -109,6 +113,12 @@ export interface DueCards {
   total: number;
 }
 
+/** Due cards with the code that draws them: what the study view plays. */
+export interface StudyCards extends DueCards {
+  /** The step type versions the steps name, each once, with its code. */
+  versions: UsableVersion[];
+}
+
 export interface ReviewResult {
   card: DbCard;
   /** Every step of the card, in order, with its schedule after the review. */
@@ -124,6 +134,7 @@ export class ReviewsService {
     private readonly reviewLogsDao: ReviewLogsDao,
     private readonly stepsDao: StepsDao,
     private readonly reviewStepResultsDao: ReviewStepResultsDao,
+    private readonly stepTypesDao: StepTypesDao,
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
   ) {}
 
@@ -275,6 +286,29 @@ export class ReviewsService {
       .filter((card) => card.steps.some((step) => step.show === 'ask'));
 
     return { deck: { id: deck.id, name: deck.name }, cards: cardsToAsk, total };
+  }
+
+  /**
+   * The due cards of a deck, as findDueCards gives them, with the code of
+   * every step type version their steps are drawn by.
+   */
+  async findStudyCards(
+    userId: string,
+    deckId: string,
+    limit: number,
+    now: Date = new Date(),
+  ): Promise<StudyCards> {
+    const due = await this.findDueCards(userId, deckId, limit, now);
+    const versionIds = new Set(
+      due.cards.flatMap((card) =>
+        card.steps.map((step) => step.stepTypeVersionId),
+      ),
+    );
+    // Only versions this user may use: the built-in ones and their own.
+    const versions = await this.stepTypesDao.getUsableVersions(userId, [
+      ...versionIds,
+    ]);
+    return { ...due, versions };
   }
 
   /**

@@ -17,6 +17,7 @@ import { CardsViewResource } from './cards-view.resource';
 import { allowsBetterAuthSignUp, resolvePublicUrl } from './public-url';
 import { SignInPagesController } from './sign-in-pages.controller';
 import { StepPreviewResource } from './step-preview.resource';
+import { StudyViewResource } from './study-view.resource';
 import { CardToolsController } from './tools/card-tools.controller';
 import { DeckToolsController } from './tools/deck-tools.controller';
 import { ReviewToolsController } from './tools/review-tools.controller';
@@ -70,6 +71,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
     CardsViewResource,
     CardsPreviewResource,
     StepPreviewResource,
+    StudyViewResource,
     SignInPagesController,
   ],
   exports: [BETTER_AUTH, PUBLIC_URL],

@@ -37,7 +37,8 @@ const isText = (value: unknown): value is string => typeof value === 'string';
 const isWholeNumber = (value: unknown): value is number => Number.isInteger(value);
 const isObject = (value: unknown): value is Record<string, unknown> => isRecord(value) && !Array.isArray(value);
 
-function toSource(value: unknown): CardsPreviewSource | null {
+/** The code that draws steps, if the value has that shape. */
+export function toSource(value: unknown): CardsPreviewSource | null {
   if (!isObject(value) || !isText(value.name) || !isObject(value.code)) return null;
   const { html, css, js } = value.code;
   if (!isText(html) || !isText(css) || !isText(js)) return null;

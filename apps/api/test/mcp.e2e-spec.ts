@@ -11,6 +11,7 @@ import {
   CARDS_VIEW_URI,
   MCP_APP_MIME_TYPE,
   STEP_PREVIEW_URI,
+  STUDY_VIEW_URI,
 } from '@repo/mcp-ui/contract';
 import { AppModule } from './../src/app.module';
 import { PG_POOL } from './../src/db/database.module';
@@ -349,7 +350,7 @@ describe('MCP (e2e)', () => {
       expect(rows[0].id[14]).toBe('7');
     });
 
-    it('should list the fifteen tools with titles and hints', async () => {
+    it('should list the sixteen tools with titles and hints', async () => {
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         'create_cards',
@@ -365,6 +366,7 @@ describe('MCP (e2e)', () => {
         'list_step_types',
         'preview_cards',
         'preview_step',
+        'study_cards',
         'submit_review',
         'update_card',
       ]);
@@ -439,6 +441,7 @@ describe('MCP (e2e)', () => {
       expect(MCP_INSTRUCTIONS).toContain('preview_cards');
       expect(MCP_INSTRUCTIONS).toContain('ask before writing a new one');
       expect(MCP_INSTRUCTIONS).toContain('submit_review');
+      expect(MCP_INSTRUCTIONS).toContain('study_cards');
       expect(MCP_INSTRUCTIONS).toContain('rate that step themselves');
       expect(MCP_INSTRUCTIONS).toContain('one you worked out for them is not');
     });
@@ -787,6 +790,69 @@ describe('MCP (e2e)', () => {
         });
 
         expect(await dueCardsOf(deckId)).toBe(1);
+      });
+
+      it('should point study_cards at the study view, and serve that view', async () => {
+        const { tools } = await study.listTools();
+        const tool = tools.find((candidate) => candidate.name === 'study_cards');
+        const { resources } = await study.listResources();
+        const { contents } = await study.readResource({ uri: STUDY_VIEW_URI });
+        const page = contents[0] as { uri: string; mimeType: string; text: string };
+
+        expect(tool?._meta).toMatchObject({ ui: { resourceUri: STUDY_VIEW_URI }, 'ui/resourceUri': STUDY_VIEW_URI });
+        expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+        expect(resources).toContainEqual(expect.objectContaining({ uri: STUDY_VIEW_URI, mimeType: MCP_APP_MIME_TYPE }));
+        expect(page.uri).toBe(STUDY_VIEW_URI);
+        expect(page.text).toContain('<title>Spaced Rep study</title>');
+        // The page is one file: nothing is loaded from elsewhere.
+        expect(page.text).not.toMatch(/<script[^>]+src=/);
+      });
+
+      it('should send the due cards and the code that draws them to the view, and only a few sentences to the model', async () => {
+        interface StudyAnswer {
+          deck: { id: string; name: string };
+          total: number;
+          cards: { id: string; seed: number; steps: { id: string; label: string; source: string; show: string }[] }[];
+          sources: Record<string, { name: string; code: { js: string }; saved: { version: number } }>;
+        }
+        const deckId = await newDeck('Play deck');
+        const dog = await addFlashcard(study, deckId, 'el perro', 'the dog');
+        await addFlashcard(study, deckId, 'el gato', 'the cat');
+
+        const result = await study.callTool({ name: 'study_cards', arguments: { deckId, limit: 1 } });
+        const data = result.structuredContent as unknown as StudyAnswer;
+        const text = (result.content as { text: string }[])[0].text;
+        const versionId = await flashcardVersion();
+
+        expect(data.deck).toEqual({ id: deckId, name: 'Play deck' });
+        expect(data.total).toBe(2);
+        expect(data.cards).toHaveLength(1);
+        expect(data.cards[0]).toMatchObject({ id: dog, seed: expect.any(Number) });
+        expect(data.cards[0].steps).toEqual([
+          {
+            id: expect.any(String),
+            label: 'Flashcard',
+            source: versionId,
+            data: { front: 'el perro', back: 'the dog' },
+            show: 'ask',
+          },
+        ]);
+        expect(Object.keys(data.sources)).toEqual([versionId]);
+        expect(data.sources[versionId].name).toBe('FLASH_CARD_GENERAL');
+        expect(data.sources[versionId].code.js).toContain('function render');
+        expect(text).toContain('1 card of the 2 due');
+        expect(text).toContain('submit_review');
+        expect(text).not.toContain('el perro');
+        expect(text).not.toContain('function render');
+      });
+
+      it('should say nothing is due for an empty deck, and refuse a deck that is not the user\'s', async () => {
+        const empty = await study.callTool({ name: 'study_cards', arguments: { deckId: await newDeck('Empty play deck') } });
+        const notMine = await study.callTool({ name: 'study_cards', arguments: { deckId: await someoneElsesDeck() } });
+
+        expect(empty.structuredContent).toMatchObject({ cards: [], total: 0, sources: {} });
+        expect((empty.content as { text: string }[])[0].text).toContain('Nothing is due');
+        expect(toolErrorText(notMine)).toBe('Deck not found');
       });
 
       it('should list submit_review as a tool that writes', async () => {

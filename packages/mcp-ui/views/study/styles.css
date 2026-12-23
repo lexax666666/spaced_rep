@@ -1,0 +1,14 @@
+@import '../cards-preview/styles.css';
+
+/*
+ * A note: a step that is not due, shown with its answer beside the ones that
+ * are asked. Quieter than a step that waits for an answer.
+ */
+.note .step-name {
+  color: var(--muted);
+  font-weight: var(--font-weight-regular, 400);
+}
+
+.note .frame-box {
+  border-style: dotted;
+}

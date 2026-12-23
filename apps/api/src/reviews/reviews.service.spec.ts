@@ -8,6 +8,7 @@ import { DecksDao } from '../repositories/decks.dao';
 import { ReviewLogsDao } from '../repositories/review-logs.dao';
 import { StepsDao } from '../repositories/steps.dao';
 import { ReviewStepResultsDao } from '../repositories/review-step-results.dao';
+import { StepTypesDao } from '../repositories/step-types.dao';
 import { DRIZZLE_DB } from '../db/database.module';
 import {
   getTestDatabase,
@@ -136,6 +137,7 @@ describe('ReviewsService', () => {
         ReviewLogsDao,
         StepsDao,
         ReviewStepResultsDao,
+        StepTypesDao,
         { provide: DRIZZLE_DB, useValue: db },
       ],
     }).compile();
@@ -764,6 +766,35 @@ describe('ReviewsService', () => {
 
       expect(before).toEqual(new Map([[testDeckId, 2]]));
       expect(after).toEqual(new Map([[testDeckId, 1]]));
+    });
+  });
+
+  describe('findStudyCards', () => {
+    it('should return the due cards with the code of each step type version, once', async () => {
+      const cardSteps = await insertSteps(testCardId, ['yo', 'ellos']);
+      const second = await insertCard();
+      const [other] = await insertSteps(second.id, ['Other type']);
+
+      const study = await service.findStudyCards(
+        testUserId,
+        testDeckId,
+        10,
+        FIRST_REVIEW,
+      );
+
+      expect(study.total).toBe(2);
+      expect(study.cards).toHaveLength(2);
+      expect(study.versions.map(({ version }) => version.id).sort()).toEqual(
+        [cardSteps[0].stepTypeVersionId, other.stepTypeVersionId].sort(),
+      );
+      expect(study.versions[0].version).toHaveProperty('js');
+      expect(study.versions[0].stepTypeName).toEqual(expect.any(String));
+    });
+
+    it('should return no code when nothing is due', async () => {
+      const study = await service.findStudyCards(testUserId, testDeckId, 10);
+
+      expect(study).toMatchObject({ cards: [], total: 1, versions: [] });
     });
   });
 });
