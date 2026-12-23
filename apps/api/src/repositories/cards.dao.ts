@@ -20,7 +20,8 @@ export interface CardsPageRequest {
 
 export interface CardSchedulingPatch {
   lastReviewedAt?: Date;
-  nextReviewAt?: Date;
+  // The soonest of the card's steps' dates; null while a step is still new.
+  nextReviewAt?: Date | null;
   fsrsStability?: number;
   fsrsDifficulty?: number;
   fsrsState?: 'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING';

@@ -8,16 +8,72 @@ import { FsrsSchedulerService } from '../fsrs-scheduler/fsrs-scheduler.service';
 import { CardsDao } from '../repositories/cards.dao';
 import { DecksDao } from '../repositories/decks.dao';
 import { ReviewLogsDao } from '../repositories/review-logs.dao';
-import { StepsDao } from '../repositories/steps.dao';
+import { Step, StepsDao, StepSchedule } from '../repositories/steps.dao';
 import { ReviewStepResultsDao } from '../repositories/review-step-results.dao';
 import { DRIZZLE_DB } from '../db/database.module';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { InferSelectModel } from 'drizzle-orm';
-import { Card, Grade, Rating, State } from 'ts-fsrs';
+import { Card as FsrsCard, Grade, Rating, State } from 'ts-fsrs';
 import { cards } from '@repo/db';
-import { isUuid } from '../common/validation';
+import { parseWith } from '../common/validation';
+import {
+  REVIEW_RATINGS,
+  ReviewCardDto,
+  ReviewRating,
+  reviewCardSchema,
+} from './reviews.dto';
 
 type DbCard = InferSelectModel<typeof cards>;
+type FsrsState = Step['fsrsState'];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const FSRS_GRADE: Record<ReviewRating, Grade> = {
+  AGAIN: Rating.Again,
+  HARD: Rating.Hard,
+  GOOD: Rating.Good,
+  EASY: Rating.Easy,
+};
+
+const FSRS_STATE: Record<FsrsState, State> = {
+  NEW: State.New,
+  LEARNING: State.Learning,
+  REVIEW: State.Review,
+  RELEARNING: State.Relearning,
+};
+
+const DB_STATE: Record<State, FsrsState> = {
+  [State.New]: 'NEW',
+  [State.Learning]: 'LEARNING',
+  [State.Review]: 'REVIEW',
+  [State.Relearning]: 'RELEARNING',
+};
+
+/** REVIEW_RATINGS runs from worst to best, so the lowest index is the lowest rating. */
+const lowestRating = (ratings: ReviewRating[]): ReviewRating =>
+  REVIEW_RATINGS[
+    Math.min(...ratings.map((rating) => REVIEW_RATINGS.indexOf(rating)))
+  ];
+
+/** A step is due when it has never been reviewed or its date has come. */
+const isDue = (step: Step, at: Date): boolean =>
+  step.nextReviewAt === null || step.nextReviewAt.getTime() <= at.getTime();
+
+/**
+ * The card's date: the soonest of its steps' dates. Empty while any step has
+ * never been reviewed, as it is for a card nobody has reviewed.
+ */
+const soonestDate = (cardSteps: Step[]): Date | null => {
+  const dates = cardSteps.map((step) => step.nextReviewAt);
+  if (dates.some((date) => date === null)) return null;
+  return new Date(Math.min(...dates.map((date) => (date as Date).getTime())));
+};
+
+export interface ReviewResult {
+  card: DbCard;
+  /** Every step of the card, in order, with its schedule after the review. */
+  steps: Step[];
+}
 
 @Injectable()
 export class ReviewsService {
@@ -32,33 +88,29 @@ export class ReviewsService {
   ) {}
 
   /**
-   * Rates a card once and reschedules it.
+   * Records one review of a card: a rating for each step the user was asked.
    *
-   * `missedStepIds` names the steps the user got wrong. It never changes the
-   * schedule: it is only recorded, one result per step, so that a step missed
-   * again and again can later be split out, or one always passed be skipped.
+   * Each rated step is rescheduled on its own rating. A step that was not
+   * rated keeps its schedule. The card's date becomes the soonest of its
+   * steps' dates, and its result for this review is the lowest rating given.
    */
   async reviewCard(
     userId: string,
     deckId: string,
     cardId: string,
-    rating: Rating,
+    dto: ReviewCardDto,
     reviewedAt: Date = new Date(),
-    missedStepIds: string[] = [],
-  ) {
-    if (!Array.isArray(missedStepIds) || !missedStepIds.every(isUuid)) {
-      throw new BadRequestException('missedStepIds must be an array of UUIDs');
-    }
+  ): Promise<ReviewResult> {
+    const { steps: ratings } = parseWith(reviewCardSchema, dto);
 
-    // 1. Fetch deck to get FSRS config
     const deck = await this.decksDao.getDeckForUser(userId, deckId);
     if (!deck) {
       throw new NotFoundException('Deck not found');
     }
 
     return this.db.transaction(async (tx) => {
-      // 2. Fetch the card and lock it, so a concurrent edit or review of the
-      // same card waits until this one is done.
+      // Lock the card, so a concurrent edit or review of it waits until this
+      // one is done. Its steps are read after the lock for the same reason.
       const dbCard = await this.cardsDao.getCardByIdForUpdate(
         deckId,
         cardId,
@@ -68,144 +120,126 @@ export class ReviewsService {
         throw new NotFoundException('Card not found');
       }
 
-      // Every step of the card gets a result, so the missed ones must be its own.
       const cardSteps = await this.stepsDao.getStepsForCard(cardId, tx);
-      const cardStepIds = new Set(cardSteps.map((step) => step.id));
-      const missed = new Set(missedStepIds);
-      const foreignStepId = [...missed].find((id) => !cardStepIds.has(id));
-      if (foreignStepId) {
-        throw new BadRequestException(
-          `Step ${foreignStepId} does not belong to this card`,
+      const stepById = new Map(cardSteps.map((step) => [step.id, step]));
+
+      // Check every rating before writing any, so a refused review changes nothing.
+      const asked = ratings.map((rating) => {
+        const step = stepById.get(rating.stepId);
+        if (!step) {
+          throw new BadRequestException(
+            `Step ${rating.stepId} does not belong to this card`,
+          );
+        }
+        // A step shown as a note cannot be rated. This also stops a review
+        // that was sent twice from moving the step twice.
+        if (!isDue(step, reviewedAt)) {
+          throw new BadRequestException(`Step ${step.id} is not due yet`);
+        }
+        return { step, ...rating };
+      });
+
+      for (const { step, rating } of asked) {
+        await this.stepsDao.updateStepSchedule(
+          cardId,
+          step.id,
+          this.scheduleStep(
+            step,
+            rating,
+            deck.fsrsRequestRetention,
+            reviewedAt,
+          ),
+          tx,
         );
       }
 
-      // 3. Convert DB card to FSRS Card type
-      const fsrsCard = this.convertDbCardToFsrsCard(dbCard, reviewedAt);
+      const stepsAfter = await this.stepsDao.getStepsForCard(cardId, tx);
+      const cardRating = lowestRating(asked.map(({ rating }) => rating));
 
-      // 4. Call FSRS scheduler
-      const scheduleResult = this.fsrsScheduler.schedule(
-        { requestRetention: deck.fsrsRequestRetention },
-        fsrsCard,
-        rating as Grade,
-        reviewedAt,
-      );
-
-      // 5. Update card with new scheduling data
       const updatedCard = await this.cardsDao.updateCardScheduling(
         cardId,
         {
           lastReviewedAt: reviewedAt,
-          nextReviewAt: scheduleResult.card.due,
-          fsrsStability: scheduleResult.card.stability,
-          fsrsDifficulty: scheduleResult.card.difficulty,
-          fsrsState: this.mapFsrsStateToDb(scheduleResult.card.state),
-          fsrsLapses: scheduleResult.card.lapses,
-          reviewCount: scheduleResult.card.reps,
-          lastRating: this.mapRatingToEnum(rating),
+          nextReviewAt: soonestDate(stepsAfter),
+          lastRating: cardRating,
+          reviewCount: dbCard.reviewCount + 1,
         },
         tx,
       );
 
-      // Insert review log
       const reviewLog = await this.reviewLogsDao.insert(
-        {
-          cardId,
-          userId,
-          rating: this.mapRatingToEnum(rating),
-          state: this.mapFsrsStateToDb(scheduleResult.log.state),
-          dueAt: scheduleResult.log.review,
-          stability: scheduleResult.log.stability,
-          difficulty: scheduleResult.log.difficulty,
-          elapsedDays: scheduleResult.log.elapsed_days,
-          lastElapsedDays: scheduleResult.log.last_elapsed_days,
-          scheduledDays: scheduleResult.log.scheduled_days,
-          learningStep: dbCard.fsrsStep,
-          reviewedAt,
-        },
+        { cardId, userId, rating: cardRating, reviewedAt },
         tx,
       );
 
-      // Record how each step went
       await this.reviewStepResultsDao.insertMany(
-        cardSteps.map((step) => ({
+        asked.map(({ step, rating, score }) => ({
           reviewLogId: reviewLog.id,
           stepId: step.id,
-          outcome: missed.has(step.id) ? 'FAILED' : 'PASSED',
+          outcome: rating === 'AGAIN' ? 'FAILED' : 'PASSED',
+          rating,
+          score: score ?? null,
         })),
         tx,
       );
 
-      return updatedCard;
+      return { card: updatedCard, steps: stepsAfter };
     });
   }
 
-  private convertDbCardToFsrsCard(dbCard: DbCard, reviewedAt: Date): Card {
-    // Calculate elapsed days since last review
-    const elapsedDays = dbCard.lastReviewedAt
+  /** Asks FSRS where a step goes after this rating. */
+  private scheduleStep(
+    step: Step,
+    rating: ReviewRating,
+    requestRetention: number,
+    reviewedAt: Date,
+  ): StepSchedule {
+    const { card } = this.fsrsScheduler.schedule(
+      { requestRetention },
+      this.toFsrsCard(step, reviewedAt),
+      FSRS_GRADE[rating],
+      reviewedAt,
+    );
+
+    return {
+      lastReviewedAt: reviewedAt,
+      nextReviewAt: card.due,
+      lastRating: rating,
+      fsrsStability: card.stability,
+      fsrsDifficulty: card.difficulty,
+      fsrsState: DB_STATE[card.state],
+      fsrsLapses: card.lapses,
+      reviewCount: card.reps,
+    };
+  }
+
+  /** A step's schedule in the shape FSRS works with. */
+  private toFsrsCard(step: Step, reviewedAt: Date): FsrsCard {
+    const elapsedDays = step.lastReviewedAt
       ? Math.floor(
-          (reviewedAt.getTime() - dbCard.lastReviewedAt.getTime()) /
-            (1000 * 60 * 60 * 24),
+          (reviewedAt.getTime() - step.lastReviewedAt.getTime()) / DAY_MS,
         )
       : 0;
 
-    // Calculate scheduled days (from last review to next review)
     const scheduledDays =
-      dbCard.lastReviewedAt && dbCard.nextReviewAt
+      step.lastReviewedAt && step.nextReviewAt
         ? Math.floor(
-            (dbCard.nextReviewAt.getTime() - dbCard.lastReviewedAt.getTime()) /
-              (1000 * 60 * 60 * 24),
+            (step.nextReviewAt.getTime() - step.lastReviewedAt.getTime()) /
+              DAY_MS,
           )
         : 0;
 
     return {
-      due: dbCard.nextReviewAt ?? reviewedAt,
-      stability: dbCard.fsrsStability,
-      difficulty: dbCard.fsrsDifficulty,
+      due: step.nextReviewAt ?? reviewedAt,
+      stability: step.fsrsStability,
+      difficulty: step.fsrsDifficulty,
       elapsed_days: elapsedDays,
       scheduled_days: scheduledDays,
-      reps: dbCard.reviewCount,
-      lapses: dbCard.fsrsLapses,
-      state: this.mapDbStateToFsrs(dbCard.fsrsState),
-      last_review: dbCard.lastReviewedAt ?? undefined,
-      learning_steps: dbCard.fsrsStep,
+      reps: step.reviewCount,
+      lapses: step.fsrsLapses,
+      state: FSRS_STATE[step.fsrsState],
+      last_review: step.lastReviewedAt ?? undefined,
+      learning_steps: step.fsrsStep,
     };
-  }
-
-  private mapDbStateToFsrs(
-    state: 'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING',
-  ): State {
-    const stateMap: Record<string, State> = {
-      NEW: State.New,
-      LEARNING: State.Learning,
-      REVIEW: State.Review,
-      RELEARNING: State.Relearning,
-    };
-    return stateMap[state];
-  }
-
-  private mapFsrsStateToDb(
-    state: State,
-  ): 'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING' {
-    const stateMap: Record<
-      State,
-      'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING'
-    > = {
-      [State.New]: 'NEW',
-      [State.Learning]: 'LEARNING',
-      [State.Review]: 'REVIEW',
-      [State.Relearning]: 'RELEARNING',
-    };
-    return stateMap[state];
-  }
-
-  private mapRatingToEnum(rating: Rating): 'AGAIN' | 'HARD' | 'GOOD' | 'EASY' {
-    const ratingMap: Record<Rating, 'AGAIN' | 'HARD' | 'GOOD' | 'EASY'> = {
-      0: 'GOOD', // Manual rating - default to GOOD
-      1: 'AGAIN',
-      2: 'HARD',
-      3: 'GOOD',
-      4: 'EASY',
-    };
-    return ratingMap[rating];
   }
 }

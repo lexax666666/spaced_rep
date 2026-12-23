@@ -120,6 +120,13 @@
       "when": 1797980647406,
       "tag": "0016_copy_card_schedule_to_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797981002602,
+      "tag": "0017_review_logs_card_schedule_optional",
+      "breakpoints": true
     }
   ]
 }

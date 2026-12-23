@@ -25,6 +25,18 @@ export interface InsertStepInput extends StepContent {
   position: number;
 }
 
+/** A step's schedule after a review. */
+export interface StepSchedule {
+  lastReviewedAt: Date;
+  nextReviewAt: Date;
+  lastRating: NonNullable<Step['lastRating']>;
+  fsrsStability: number;
+  fsrsDifficulty: number;
+  fsrsState: Step['fsrsState'];
+  fsrsLapses: number;
+  reviewCount: number;
+}
+
 // A step with an id is updated in place; one without is created.
 export interface SyncStepInput extends StepContent {
   id?: string;
@@ -80,6 +92,23 @@ export class StepsDao {
       .from(steps)
       .where(inArray(steps.cardId, cardIds))
       .orderBy(asc(steps.cardId), asc(steps.position));
+  }
+
+  /** Writes the schedule a review gave one step of a card. */
+  async updateStepSchedule(
+    cardId: string,
+    stepId: string,
+    schedule: StepSchedule,
+    tx?: NodePgDatabase,
+  ): Promise<Step | undefined> {
+    const db = tx ?? this.db;
+    const [updated] = await db
+      .update(steps)
+      .set(schedule)
+      .where(and(eq(steps.id, stepId), eq(steps.cardId, cardId)))
+      .returning();
+
+    return updated;
   }
 
   /**

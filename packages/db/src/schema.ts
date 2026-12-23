@@ -351,22 +351,20 @@ export const reviewLogs = pgTable(
       .notNull()
       .references(() => users.id),
 
-    // Review action
+    // The card's result for this review: the lowest rating among the steps
+    // that were rated.
     rating: reviewRatingEnum('rating').notNull(),
-    state: fsrsStateEnum('state').notNull(),
 
-    // Card state before review
-    dueAt: timestamptz('due_at').notNull(),
-    stability: doublePrecision('stability').notNull(),
-    difficulty: doublePrecision('difficulty').notNull(),
-
-    // Time tracking
-    elapsedDays: integer('elapsed_days').notNull(),
-    lastElapsedDays: integer('last_elapsed_days').notNull(),
-    scheduledDays: integer('scheduled_days').notNull(),
-
-    // Learning step
-    learningStep: integer('learning_step').notNull(),
+    // The card's own schedule before the review, from when a card had one
+    // schedule. Empty on reviews made since each step has its own.
+    state: fsrsStateEnum('state'),
+    dueAt: timestamptz('due_at'),
+    stability: doublePrecision('stability'),
+    difficulty: doublePrecision('difficulty'),
+    elapsedDays: integer('elapsed_days'),
+    lastElapsedDays: integer('last_elapsed_days'),
+    scheduledDays: integer('scheduled_days'),
+    learningStep: integer('learning_step'),
 
     // When this review happened
     reviewedAt: timestamptz('reviewed_at').notNull(),
@@ -385,8 +383,8 @@ export const reviewLogs = pgTable(
   ],
 );
 
-// How each step went in one review. The card's rating in review_logs is the
-// lowest rating among its steps.
+// How each step that was asked went in one review. The card's rating in
+// review_logs is the lowest rating among them.
 export const reviewStepResults = pgTable(
   'review_step_results',
   {

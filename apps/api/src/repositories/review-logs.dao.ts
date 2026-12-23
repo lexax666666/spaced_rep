@@ -6,15 +6,8 @@ import { reviewLogs } from '@repo/db';
 export interface ReviewLogInsert {
   cardId: string;
   userId: string;
+  // The card's result: the lowest rating among the steps that were rated.
   rating: 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
-  state: 'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING';
-  dueAt: Date;
-  stability: number;
-  difficulty: number;
-  elapsedDays: number;
-  lastElapsedDays: number;
-  scheduledDays: number;
-  learningStep: number;
   reviewedAt: Date;
 }
 
