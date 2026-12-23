@@ -42,19 +42,19 @@ const toReview = (deckId: string, { cardId, steps }: CardRatings): ReviewToSave 
 });
 
 /**
- * What the model is told when the view could not save ratings itself: every
- * card still to save, because the model keeps only the last thing a view told
- * it. Ids and ratings only, as submit_review takes them; none of it is the
- * user's text.
+ * What the model is told about cards the view could not save itself: every
+ * one still to save. Ids and ratings only, as submit_review takes them; none
+ * of it is the user's text.
  */
 export function ratingsForModel(reviews: ReviewToSave[]): string {
   return (
     'The user rated these cards in the study view, which could not save them itself. Save each one with ' +
-    `submit_review exactly as rated, unless you have saved it already: ${reviews.map((review) => JSON.stringify(review)).join(' ')}`
+    'submit_review exactly as rated, unless you have saved it already; a review refused as not due is saved ' +
+    `already: ${reviews.map((review) => JSON.stringify(review)).join(' ')}`
   );
 }
 
-/** What the model is told when the view saved reviews itself, so that it does not save them again. */
+/** What the model is told about cards the view saved itself, so that it does not save them again. */
 export function savedForModel(cardIds: string[], shown: number, total: number): string {
   const left = total - cardIds.length;
   return (
@@ -62,6 +62,26 @@ export function savedForModel(cardIds: string[], shown: number, total: number): 
     `${JSON.stringify(cardIds)}. Do not call submit_review for these cards. ` +
     (left > 0 ? `${left} of the deck's due cards are not reviewed yet.` : 'Every card that was due is reviewed.')
   );
+}
+
+/** Where the cards of one study_cards result stand: saved from here, or left to the model. */
+interface Progress {
+  savedIds: string[];
+  handedOver: Map<string, ReviewToSave>;
+}
+
+/**
+ * Everything the model needs to know, in one text: it keeps only the last
+ * thing a view told it, so the cards left to it and the cards already saved
+ * are always said together.
+ */
+function progressForModel({ savedIds, handedOver }: Progress, shown: number, total: number): string {
+  return [
+    handedOver.size > 0 ? ratingsForModel([...handedOver.values()]) : '',
+    savedIds.length > 0 ? savedForModel(savedIds, shown, total) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 const GENERAL_SAVE_ERROR = 'the review could not be saved';
@@ -72,27 +92,18 @@ const GENERAL_SAVE_ERROR = 'the review could not be saved';
  */
 export function createStudy(root: HTMLElement, host: StudyHost): Study {
   let stopCards = (): void => undefined;
-  // The cards saved from here, and the ones handed to the model instead.
-  let savedIds: string[] = [];
-  let handedOver = new Map<string, ReviewToSave>();
+  // The cards on screen. A save that ends after they were replaced is not theirs to report.
+  let current: Progress | null = null;
 
   const stop = (): void => {
     stopCards();
     stopCards = () => undefined;
-    savedIds = [];
-    handedOver = new Map();
+    current = null;
   };
 
   const showMessage = (text: string): void => {
     stop();
     renderMessage(root, text);
-  };
-
-  // What the model hears is extra: the user's screen says what happened either way.
-  const tell = (text: string): void => {
-    host.tellModel(text).catch((error: unknown) => {
-      console.error('Could not tell the model:', error instanceof Error ? error.message : 'unknown error');
-    });
   };
 
   return {
@@ -108,6 +119,14 @@ export function createStudy(root: HTMLElement, host: StudyHost): Study {
         return;
       }
       stop();
+      const progress: Progress = { savedIds: [], handedOver: new Map() };
+      current = progress;
+      const tell = (): Promise<unknown> =>
+        // Cards that were replaced on screen are not reported: the model was told of the new ones.
+        current === progress
+          ? host.tellModel(progressForModel(progress, study.cards.length, study.total))
+          : Promise.resolve();
+
       stopCards = renderStudy(root, study, {
         onCardRated: async (ratings) => {
           const review = toReview(study.deck.id, ratings);
@@ -116,15 +135,26 @@ export function createStudy(root: HTMLElement, host: StudyHost): Study {
             answer = await host.saveReview(review);
           } catch {
             // This app does not let a view call a tool: the model saves instead.
-            handedOver.set(review.cardId, review);
-            await host.tellModel(ratingsForModel([...handedOver.values()]));
+            progress.handedOver.set(review.cardId, review);
+            try {
+              await tell();
+            } catch (error) {
+              // Nobody has the ratings, so the card is not left to the model either.
+              progress.handedOver.delete(review.cardId);
+              throw error;
+            }
             return 'handed-over';
           }
           // The server refused the review, and says why in words meant to be read.
           if (answer.isError) throw new Error(resultText(answer) ?? GENERAL_SAVE_ERROR);
 
-          savedIds = [...savedIds, review.cardId];
-          tell(savedForModel(savedIds, study.cards.length, study.total));
+          // Saved from here, so it is no longer left to the model.
+          progress.handedOver.delete(review.cardId);
+          progress.savedIds = [...progress.savedIds, review.cardId];
+          // What the model hears is extra: the user's screen says the card is saved either way.
+          tell().catch((error: unknown) => {
+            console.error('Could not tell the model:', error instanceof Error ? error.message : 'unknown error');
+          });
           return 'saved';
         },
       });

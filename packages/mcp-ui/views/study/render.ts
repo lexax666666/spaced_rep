@@ -205,6 +205,8 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
             saved.add(card.id);
             startOver.hidden = true;
             finish(index === cards.length - 1 ? SAVED_LAST : SAVED);
+            // The rating that was pressed is disabled now, so the keyboard moves on.
+            if (!next.disabled && !next.hidden) next.focus();
             return;
           }
           lockRatings(false);
@@ -237,7 +239,8 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
     });
     const group = el('div', 'ratings', ...buttons);
     group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'How well did you know it?');
+    // Named after its step: a card can show several of these groups.
+    group.setAttribute('aria-label', `How well did you know “${step.label}”?`);
     const hint = el(
       'p',
       'rating-hint',

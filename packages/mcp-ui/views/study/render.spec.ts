@@ -279,7 +279,7 @@ describe('renderStudy', () => {
 
       expect(ratingButtons(1).map((each) => each.textContent)).toEqual(['Again', 'Hard', 'Good', 'Easy']);
       expect(chosen(1)).toEqual([]);
-      expect(steps()[1]?.querySelector('.ratings')?.getAttribute('aria-label')).toBe('How well did you know it?');
+      expect(steps()[1]?.querySelector('.ratings')?.getAttribute('aria-label')).toBe('How well did you know “nosotros”?');
       expect(steps()[1]?.querySelector('.rating-hint')?.textContent).toBe('How well did you know it?');
     });
 
@@ -382,6 +382,8 @@ describe('renderStudy', () => {
       expect(ratingButtons(1).every((each) => each.disabled)).toBe(true);
       expect(button('start-over').hidden).toBe(true);
       expect(button('next').disabled).toBe(false);
+      // The keyboard is on the way to the next card, not on a button that no longer works.
+      expect(document.activeElement).toBe(button('next'));
 
       rate(1, 'easy');
       expect(chosen(1)).toEqual(['Good']);

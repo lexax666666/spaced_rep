@@ -151,6 +151,77 @@ describe('createStudy', () => {
     expect(status()).toBe('Your ratings were not saved (refused). Choose a rating to try again.');
   });
 
+  it('should tell the model of the cards left to it and the cards saved in one text', async () => {
+    const two = {
+      structuredContent: {
+        ...shown,
+        total: 2,
+        cards: [shown.cards[0], { ...shown.cards[0], id: 'card-2', steps: [{ ...shown.cards[0]?.steps[0], id: 'step-2' }] }],
+      },
+    };
+    // The first card cannot be saved from here; the second can.
+    saveReview.mockRejectedValueOnce(new Error('tools/call is not allowed'));
+    make().show(two);
+
+    answerAndRate('good');
+    await settle();
+    (root.querySelector('button.next') as HTMLButtonElement).click();
+    answerAndRate('hard');
+    await settle();
+
+    const [text] = tellModel.mock.calls[1] as [string];
+    // The model keeps only this text, so it must still be told to save the first card.
+    expect(text).toContain('"cardId":"card-1"');
+    expect(text).toContain('could not save them itself');
+    expect(text).toContain('saved the reviews of 1 of the 2 cards it shows');
+    expect(text).toContain('["card-2"]');
+  });
+
+  it('should stop leaving a card to the model once a second try saves it', async () => {
+    saveReview.mockRejectedValueOnce(new Error('tools/call is not allowed'));
+    make().show(result);
+    answerAndRate('good');
+    await settle();
+
+    (root.querySelector('button.rating-easy') as HTMLButtonElement).click();
+    await settle();
+
+    const [text] = tellModel.mock.calls[1] as [string];
+    expect(text).not.toContain('could not save them itself');
+    expect(text).toContain('["card-1"]');
+    expect(text).toContain('Do not call submit_review for these cards');
+  });
+
+  it('should not leave a card to the model when the model could not be told of it', async () => {
+    saveReview.mockRejectedValueOnce(new Error('tools/call is not allowed'));
+    tellModel.mockRejectedValueOnce(new Error('refused'));
+    make().show(result);
+    answerAndRate('good');
+    await settle();
+
+    // The retry saves, and the text names no card as left to the model.
+    (root.querySelector('button.rating-good') as HTMLButtonElement).click();
+    await settle();
+
+    const [text] = tellModel.mock.calls[1] as [string];
+    expect(text).not.toContain('could not save them itself');
+    expect(status()).toBe('Saved. That was the last card here.');
+  });
+
+  it('should not report a save that ends after its cards were replaced', async () => {
+    const pending: ((answer: ToolResult) => void)[] = [];
+    saveReview.mockImplementationOnce(() => new Promise<ToolResult>((resolve) => pending.push(resolve)));
+    const study = make();
+    study.show(result);
+    answerAndRate('good');
+
+    study.show({ structuredContent: { ...shown, total: 0, cards: [] } });
+    pending[0]?.({ content: [] });
+    await settle();
+
+    expect(tellModel).not.toHaveBeenCalled();
+  });
+
   it("should show the server's reason when it refuses the review, and tell the model nothing", async () => {
     saveReview.mockResolvedValue({ isError: true, content: [{ type: 'text', text: 'Step step-1 is not due yet' }] });
     make().show(result);
