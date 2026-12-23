@@ -69,6 +69,19 @@ const soonestDate = (cardSteps: Step[]): Date | null => {
   return new Date(Math.min(...dates.map((date) => (date as Date).getTime())));
 };
 
+/** A step's schedule, as the columns a review result keeps it in. */
+const scheduleBefore = (step: Step) => ({
+  beforeLastReviewedAt: step.lastReviewedAt,
+  beforeNextReviewAt: step.nextReviewAt,
+  beforeLastRating: step.lastRating,
+  beforeFsrsStability: step.fsrsStability,
+  beforeFsrsDifficulty: step.fsrsDifficulty,
+  beforeFsrsState: step.fsrsState,
+  beforeFsrsStep: step.fsrsStep,
+  beforeFsrsLapses: step.fsrsLapses,
+  beforeReviewCount: step.reviewCount,
+});
+
 export interface ReviewResult {
   card: DbCard;
   /** Every step of the card, in order, with its schedule after the review. */
@@ -93,6 +106,7 @@ export class ReviewsService {
    * Each rated step is rescheduled on its own rating. A step that was not
    * rated keeps its schedule. The card's date becomes the soonest of its
    * steps' dates, and its result for this review is the lowest rating given.
+   * Each step's result keeps the schedule the step had before the review.
    */
   async reviewCard(
     userId: string,
@@ -179,6 +193,8 @@ export class ReviewsService {
           outcome: rating === 'AGAIN' ? 'FAILED' : 'PASSED',
           rating,
           score: score ?? null,
+          // `step` was read before the write above, so it is the "before".
+          ...scheduleBefore(step),
         })),
         tx,
       );
