@@ -59,13 +59,17 @@ export interface CardRatings {
   steps: { stepId: string; rating: StudyRating; score: number | null }[];
 }
 
+/** What became of a card's ratings: saved from here, or handed to the model to save. */
+export type CardOutcome = 'saved' | 'handed-over';
+
 export interface StudyOptions {
   /**
    * Called when every step of a card that was asked has a rating, and again
-   * when one of them is changed. The promise it returns says whether whoever
-   * saves the ratings was told.
+   * if the user rates again after that failed or after the ratings were only
+   * handed over. It says what became of the ratings; a rejection says they
+   * were not saved, and its message is shown to the user.
    */
-  onCardRated?: (ratings: CardRatings) => Promise<unknown>;
+  onCardRated?: (ratings: CardRatings) => Promise<CardOutcome>;
 }
 
 const RATING_NAMES: Record<StudyRating, string> = { AGAIN: 'Again', HARD: 'Hard', GOOD: 'Good', EASY: 'Easy' };
@@ -93,8 +97,12 @@ function answeredText({ score }: FinishMessage): string {
 const WAITING = 'Answer the step above.';
 const RATE = 'Rate the step above: how well did you know it?';
 const RATED = 'Every step that was due is rated.';
+const SAVING = 'Saving your ratings…';
+const SAVED = 'Saved.';
+const SAVED_LAST = 'Saved. That was the last card here.';
+const SAVED_ALREADY = 'This card is reviewed and saved.';
 const HANDED_OVER = `${RATED} Your ratings were handed to the assistant to save.`;
-const NOT_HANDED_OVER = `${RATED} The assistant could not be told, so tell it your ratings.`;
+const notSavedText = (reason: string): string => `Your ratings were not saved (${reason}). Choose a rating to try again.`;
 
 /**
  * Plays a deck's due cards in root, replacing whatever was there: one card at
@@ -108,6 +116,9 @@ const NOT_HANDED_OVER = `${RATED} The assistant could not be told, so tell it yo
  * Each step is drawn by its step type's code in a frame of its own. The
  * rating buttons are the view's, not the step's: a step's code can suggest a
  * rating through its score and cannot give one.
+ *
+ * When every step of a card that was asked is rated, the ratings are saved
+ * at once, and a saved card is not asked again.
  *
  * Returns a function that stops the cards.
  */
@@ -138,34 +149,74 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
   let stops: (() => void)[] = [];
   // The ratings given on the card on screen, by step id. Starting a card again clears them.
   let ratings = new Map<string, { rating: StudyRating; score: number | null }>();
+  // The cards whose reviews are saved. A saved card's steps are no longer due.
+  const saved = new Set<string>();
+  // True while a card's ratings are on their way: nothing may change under them.
+  let isSaving = false;
 
   const stopCard = (): void => {
     for (const stopStep of stops) stopStep();
     stops = [];
   };
 
+  const say = (text: string, isError = false): void => {
+    status.textContent = text;
+    status.classList.toggle('status-error', isError);
+    // A failure interrupts a screen reader; anything else waits its turn.
+    status.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  };
+
   const askedOf = (card: StudyCard): StudyStep[] => card.steps.filter((step) => step.show === 'ask');
 
-  /** Hands the card's ratings on once every step that was asked has one, and says how that went. */
+  /** The rating buttons on screen can be pressed, or not. */
+  const lockRatings = (isLocked: boolean): void => {
+    for (const button of cardBox.querySelectorAll<HTMLButtonElement>('button.rating')) button.disabled = isLocked;
+  };
+
+  /** Sends the card's ratings on once every step that was asked has one, and says how that went. */
   const report = (card: StudyCard): void => {
     const asked = askedOf(card);
     if (!asked.every((step) => ratings.has(step.id))) return;
-    status.textContent = RATED;
-    if (!options.onCardRated) return;
+    if (!options.onCardRated) {
+      say(RATED);
+      return;
+    }
 
-    const told = options.onCardRated({
-      cardId: card.id,
-      steps: asked.map((step) => ({ stepId: step.id, ...(ratings.get(step.id) as { rating: StudyRating; score: number | null }) })),
-    });
-    const isStillShown = (): boolean => cards[index] === card && askedOf(card).every((step) => ratings.has(step.id));
-    told.then(
-      () => {
-        if (isStillShown()) status.textContent = HANDED_OVER;
-      },
-      () => {
-        if (isStillShown()) status.textContent = NOT_HANDED_OVER;
-      },
-    );
+    isSaving = true;
+    lockRatings(true);
+    startOver.disabled = previous.disabled = next.disabled = true;
+    say(SAVING);
+    const finish = (text: string, isError = false): void => {
+      isSaving = false;
+      startOver.disabled = false;
+      previous.disabled = index === 0;
+      next.disabled = index === cards.length - 1;
+      say(text, isError);
+    };
+    options
+      .onCardRated({
+        cardId: card.id,
+        steps: asked.map((step) => ({ stepId: step.id, ...(ratings.get(step.id) as { rating: StudyRating; score: number | null }) })),
+      })
+      .then(
+        (outcome) => {
+          if (outcome === 'saved') {
+            // The steps are no longer due, so the ratings stay as they are.
+            saved.add(card.id);
+            startOver.hidden = true;
+            finish(index === cards.length - 1 ? SAVED_LAST : SAVED);
+            // The rating that was pressed is disabled now, so the keyboard moves on.
+            if (!next.disabled && !next.hidden) next.focus();
+            return;
+          }
+          lockRatings(false);
+          finish(HANDED_OVER);
+        },
+        (error: unknown) => {
+          lockRatings(false);
+          finish(notSavedText(error instanceof Error ? error.message : 'something went wrong'), true);
+        },
+      );
   };
 
   /** The four rating buttons for a step that was just answered. onFirstRating is called once. */
@@ -177,6 +228,7 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
       button.setAttribute('aria-pressed', 'false');
       if (rating === suggested) button.classList.add('suggested');
       button.addEventListener('click', () => {
+        if (isSaving || saved.has(card.id)) return;
         const isFirst = !ratings.has(step.id);
         ratings.set(step.id, { rating, score });
         for (const other of buttons) other.setAttribute('aria-pressed', String(other === button));
@@ -187,7 +239,8 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
     });
     const group = el('div', 'ratings', ...buttons);
     group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'How well did you know it?');
+    // Named after its step: a card can show several of these groups.
+    group.setAttribute('aria-label', `How well did you know “${step.label}”?`);
     const hint = el(
       'p',
       'rating-hint',
@@ -268,7 +321,7 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
   /** Asks the step at `place`. Past the last step there is nothing left to ask. */
   const ask = (card: StudyCard, place: number): void => {
     if (place >= card.steps.length) return;
-    status.textContent = WAITING;
+    say(WAITING);
     let nextToAsk = card.steps.length;
     showStep(
       card,
@@ -276,7 +329,7 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
       () => {
         // The answer is out, so the notes after this step can show.
         nextToAsk = showNotes(card, place + 1);
-        status.textContent = RATE;
+        say(RATE);
       },
       () => ask(card, nextToAsk),
     );
@@ -289,6 +342,14 @@ export function renderStudy(root: HTMLElement, study: StudyData, options: StudyO
     caption.textContent = captionText(study, index);
     previous.disabled = index === 0;
     next.disabled = index === cards.length - 1;
+    if (saved.has(card.id)) {
+      // Its steps are not due any more: asking them again could not be saved.
+      startOver.hidden = true;
+      cardBox.replaceChildren(el('p', 'frame-note', SAVED_ALREADY));
+      say('');
+      return;
+    }
+    startOver.hidden = false;
     cardBox.replaceChildren();
     ask(card, showNotes(card, 0));
   };
