@@ -31,3 +31,25 @@ export const reviewCardSchema = z.object({
 
 export type StepRatingDto = z.infer<typeof stepRatingSchema>;
 export type ReviewCardDto = z.infer<typeof reviewCardSchema>;
+
+export const DEFAULT_DUE_CARDS = 20;
+export const MAX_DUE_CARDS = 50;
+
+/** How many due cards to return, as a tool call sends it: a number. */
+export const dueCardsLimit = z
+  .number()
+  .int()
+  .min(1)
+  .max(MAX_DUE_CARDS)
+  .default(DEFAULT_DUE_CARDS);
+
+// A query string carries text, so the same rule with the text read as a number.
+export const dueCardsQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_DUE_CARDS)
+    .default(DEFAULT_DUE_CARDS),
+});
+export type DueCardsQuery = z.infer<typeof dueCardsQuerySchema>;

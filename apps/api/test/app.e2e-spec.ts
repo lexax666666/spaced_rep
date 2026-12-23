@@ -845,10 +845,127 @@ describe('App (e2e)', () => {
 
   // ─── Malformed ids ───────────────────────────────────────
 
+  describe('Due cards', () => {
+    let dueDeckId: string;
+    const authed = (req: request.Test) =>
+      req.set('Authorization', `Bearer ${accessToken}`);
+
+    const addCard = async (labels: string[]) => {
+      const res = await authed(
+        request(app.getHttpServer()).post(`/decks/${dueDeckId}/cards`),
+      )
+        .send({
+          steps: labels.map((label) => ({
+            stepTypeVersionId: flashCardVersionId,
+            label,
+            data: { text: label },
+          })),
+        })
+        .expect(201);
+      return res.body.id as string;
+    };
+
+    beforeAll(async () => {
+      const res = await authed(request(app.getHttpServer()).post('/decks'))
+        .send({
+          name: 'Due Test Deck',
+          newCardsPerDay: 20,
+          reviewCardsPerDay: 100,
+        })
+        .expect(201);
+      dueDeckId = res.body.id;
+    });
+
+    it('GET /decks/:deckId/due-cards — should return nothing for a deck with no cards', async () => {
+      const res = await authed(
+        request(app.getHttpServer()).get(`/decks/${dueDeckId}/due-cards`),
+      ).expect(200);
+
+      expect(res.body).toEqual({
+        deck: { id: dueDeckId, name: 'Due Test Deck' },
+        cards: [],
+        total: 0,
+      });
+    });
+
+    it('GET /decks/:deckId/due-cards — should ask every step of a new card', async () => {
+      const cardId = await addCard(['yo', 'ellos']);
+
+      const res = await authed(
+        request(app.getHttpServer()).get(`/decks/${dueDeckId}/due-cards`),
+      ).expect(200);
+
+      expect(res.body.total).toBe(1);
+      expect(res.body.cards).toEqual([
+        {
+          id: cardId,
+          deckId: dueDeckId,
+          steps: [
+            {
+              id: expect.any(String),
+              position: 1,
+              label: 'yo',
+              stepTypeVersionId: flashCardVersionId,
+              data: { text: 'yo' },
+              show: 'ask',
+            },
+            {
+              id: expect.any(String),
+              position: 2,
+              label: 'ellos',
+              stepTypeVersionId: flashCardVersionId,
+              data: { text: 'ellos' },
+              show: 'ask',
+            },
+          ],
+        },
+      ]);
+    });
+
+    it('GET /decks/:deckId/due-cards — should return no more than limit and count them all', async () => {
+      await addCard(['second card']);
+
+      const res = await authed(
+        request(app.getHttpServer()).get(
+          `/decks/${dueDeckId}/due-cards?limit=1`,
+        ),
+      ).expect(200);
+
+      expect(res.body.cards).toHaveLength(1);
+      expect(res.body.total).toBe(2);
+    });
+
+    it.each(['0', '51', 'abc', '1.5'])(
+      'GET /decks/:deckId/due-cards — should return 400 for limit=%s',
+      async (limit) => {
+        await authed(
+          request(app.getHttpServer()).get(
+            `/decks/${dueDeckId}/due-cards?limit=${limit}`,
+          ),
+        ).expect(400);
+      },
+    );
+
+    it("GET /decks/:deckId/due-cards — should return 404 for a deck that is not the user's", async () => {
+      await authed(
+        request(app.getHttpServer()).get(
+          '/decks/00000000-0000-7000-8000-000000000000/due-cards',
+        ),
+      ).expect(404);
+    });
+  });
+
   describe('Malformed ids', () => {
     it('GET /decks/:id — should return 400 for an id that is not a UUID', async () => {
       await request(app.getHttpServer())
         .get('/decks/not-a-uuid')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(400);
+    });
+
+    it('GET /decks/:deckId/due-cards — should return 400 for a deck id that is not a UUID', async () => {
+      await request(app.getHttpServer())
+        .get('/decks/not-a-uuid/due-cards')
         .set('Authorization', `Bearer ${accessToken}`)
         .expect(400);
     });
@@ -1031,6 +1148,12 @@ describe('App (e2e)', () => {
 
     it('GET /step-types — should return 401 without token', async () => {
       await request(app.getHttpServer()).get('/step-types').expect(401);
+    });
+
+    it('GET /decks/:deckId/due-cards — should return 401 without token', async () => {
+      await request(app.getHttpServer())
+        .get('/decks/some-id/due-cards')
+        .expect(401);
     });
 
     it('GET /decks/:deckId/cards — should return 401 without token', async () => {

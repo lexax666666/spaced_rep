@@ -82,6 +82,33 @@ const scheduleBefore = (step: Step) => ({
   beforeReviewCount: step.reviewCount,
 });
 
+/** A step of a due card: what is needed to draw it, and whether to ask it. */
+export interface DueStep {
+  id: string;
+  position: number;
+  label: string;
+  stepTypeVersionId: string;
+  data: unknown;
+  /**
+   * 'ask': the step is due, so the user answers and rates it. 'note': it is
+   * not due, so it is only shown, with its answer, beside the ones asked.
+   */
+  show: 'ask' | 'note';
+}
+
+export interface DueCard {
+  id: string;
+  deckId: string;
+  steps: DueStep[];
+}
+
+export interface DueCards {
+  deck: { id: string; name: string };
+  cards: DueCard[];
+  /** How many cards of the deck are due, which may be more than were returned. */
+  total: number;
+}
+
 export interface ReviewResult {
   card: DbCard;
   /** Every step of the card, in order, with its schedule after the review. */
@@ -201,6 +228,53 @@ export class ReviewsService {
 
       return { card: updatedCard, steps: stepsAfter };
     });
+  }
+
+  /**
+   * The cards of a deck with something to ask right now, each with all of its
+   * steps in order. Due means due at this moment: there is no daily limit and
+   * no day boundary.
+   */
+  async findDueCards(
+    userId: string,
+    deckId: string,
+    limit: number,
+    now: Date = new Date(),
+  ): Promise<DueCards> {
+    const deck = await this.decksDao.getDeckForUser(userId, deckId);
+    if (!deck) {
+      throw new NotFoundException('Deck not found');
+    }
+
+    const [dueCards, total] = await Promise.all([
+      this.cardsDao.getDueCards(deckId, userId, now, limit),
+      this.cardsDao.countDueCards(deckId, userId, now),
+    ]);
+    const allSteps = await this.stepsDao.getStepsForCards(
+      dueCards.map((card) => card.id),
+    );
+
+    const cardsToAsk = dueCards
+      .map((card) => ({
+        id: card.id,
+        deckId: card.deckId,
+        // Steps arrive ordered by position, so each card's stay in order.
+        steps: allSteps
+          .filter((step) => step.cardId === card.id)
+          .map((step) => ({
+            id: step.id,
+            position: step.position,
+            label: step.label,
+            stepTypeVersionId: step.stepTypeVersionId,
+            data: step.data,
+            show: isDue(step, now) ? ('ask' as const) : ('note' as const),
+          })),
+      }))
+      // A card's date can run ahead of its steps, for one whose due step was
+      // removed in an edit. With nothing to ask, it is not shown.
+      .filter((card) => card.steps.some((step) => step.show === 'ask'));
+
+    return { deck: { id: deck.id, name: deck.name }, cards: cardsToAsk, total };
   }
 
   /** Asks FSRS where a step goes after this rating. */

@@ -5,6 +5,7 @@ import { CardTemplatesModule } from '../card-templates/card-templates.module';
 import { CardsModule } from '../cards/cards.module';
 import { DRIZZLE_DB } from '../db/database.module';
 import { DecksModule } from '../decks/decks.module';
+import { ReviewsModule } from '../reviews/reviews.module';
 import { StepTypesModule } from '../step-types/step-types.module';
 import {
   BETTER_AUTH,
@@ -18,6 +19,7 @@ import { SignInPagesController } from './sign-in-pages.controller';
 import { StepPreviewResource } from './step-preview.resource';
 import { CardToolsController } from './tools/card-tools.controller';
 import { DeckToolsController } from './tools/deck-tools.controller';
+import { ReviewToolsController } from './tools/review-tools.controller';
 import { StepTypeToolsController } from './tools/step-type-tools.controller';
 
 export const PUBLIC_URL = 'PUBLIC_URL';
@@ -29,7 +31,13 @@ export const PUBLIC_URL = 'PUBLIC_URL';
  * transport) are mounted by setUpMcp in mcp.setup.ts.
  */
 @Module({
-  imports: [DecksModule, CardsModule, CardTemplatesModule, StepTypesModule],
+  imports: [
+    DecksModule,
+    CardsModule,
+    CardTemplatesModule,
+    StepTypesModule,
+    ReviewsModule,
+  ],
   providers: [
     {
       provide: PUBLIC_URL,
@@ -38,7 +46,11 @@ export const PUBLIC_URL = 'PUBLIC_URL';
     {
       provide: BETTER_AUTH,
       inject: [DRIZZLE_DB, ConfigService, PUBLIC_URL],
-      useFactory: (db: NodePgDatabase, config: ConfigService, publicUrl: string) =>
+      useFactory: (
+        db: NodePgDatabase,
+        config: ConfigService,
+        publicUrl: string,
+      ) =>
         createBetterAuth({
           db,
           publicUrl,
@@ -54,6 +66,7 @@ export const PUBLIC_URL = 'PUBLIC_URL';
     DeckToolsController,
     CardToolsController,
     StepTypeToolsController,
+    ReviewToolsController,
     CardsViewResource,
     CardsPreviewResource,
     StepPreviewResource,
