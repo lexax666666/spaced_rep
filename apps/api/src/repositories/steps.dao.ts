@@ -33,6 +33,8 @@ export interface StepSchedule {
   fsrsStability: number;
   fsrsDifficulty: number;
   fsrsState: Step['fsrsState'];
+  // Where the step is in its short learning intervals.
+  fsrsStep: number;
   fsrsLapses: number;
   reviewCount: number;
 }

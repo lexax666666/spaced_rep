@@ -224,6 +224,7 @@ export class ReviewsService {
       fsrsStability: card.stability,
       fsrsDifficulty: card.difficulty,
       fsrsState: DB_STATE[card.state],
+      fsrsStep: card.learning_steps,
       fsrsLapses: card.lapses,
       reviewCount: card.reps,
     };
