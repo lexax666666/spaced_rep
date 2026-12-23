@@ -214,16 +214,20 @@ export class CardsDao {
   }
 
   /**
-   * A deck's live cards with something to ask at `now`: those whose date has
+   * A user's live cards with something to ask at `now`: those whose date has
    * come, and those with an empty date, which hold a step nobody has reviewed.
    */
-  private dueIn(deckId: string, userId: string, now: Date) {
+  private dueFor(userId: string, now: Date) {
     return and(
-      eq(cards.deckId, deckId),
       eq(cards.userId, userId),
       isNull(cards.deletedAt),
       or(isNull(cards.nextReviewAt), lte(cards.nextReviewAt, now)),
     );
+  }
+
+  /** The same, within one deck. */
+  private dueIn(deckId: string, userId: string, now: Date) {
+    return and(eq(cards.deckId, deckId), this.dueFor(userId, now));
   }
 
   /**
@@ -257,6 +261,23 @@ export class CardsDao {
       .where(this.dueIn(deckId, userId, now));
 
     return row.total;
+  }
+
+  /**
+   * How many cards of each of a user's decks are due at `now`. A deck with
+   * none is not in the map.
+   */
+  async countDueCardsByDeck(
+    userId: string,
+    now: Date,
+  ): Promise<Map<string, number>> {
+    const rows = await this.db
+      .select({ deckId: cards.deckId, total: count() })
+      .from(cards)
+      .where(this.dueFor(userId, now))
+      .groupBy(cards.deckId);
+
+    return new Map(rows.map((row) => [row.deckId, row.total]));
   }
 
   /**

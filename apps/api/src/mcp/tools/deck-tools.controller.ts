@@ -3,6 +3,7 @@ import { Payload } from '@nestjs/microservices';
 import { McpController, Tool } from '@rekog/mcp-nest';
 import { z } from 'zod';
 import { DecksService } from '../../decks/decks.service';
+import { ReviewsService } from '../../reviews/reviews.service';
 import { McpUserId } from './mcp-user-id.decorator';
 import { ToolErrorFilter } from './tool-error.filter';
 import { READ_ONLY, WRITES } from './tool-hints';
@@ -33,17 +34,30 @@ type CreateDeckParams = z.infer<typeof createDeckParams>;
 @McpController()
 @UseFilters(ToolErrorFilter)
 export class DeckToolsController {
-  constructor(private readonly decksService: DecksService) {}
+  constructor(
+    private readonly decksService: DecksService,
+    private readonly reviewsService: ReviewsService,
+  ) {}
 
   @Tool({
     name: 'list_decks',
     title: 'List Decks',
-    description: "Lists the signed-in user's decks with their ids and names.",
+    description:
+      "Lists the signed-in user's decks with their ids and names, and how many cards of each have something " +
+      'to ask right now (dueCards). Read the due cards of a deck with get_due_cards.',
     annotations: READ_ONLY,
   })
   async listDecks(@McpUserId() userId: string) {
-    const decks = await this.decksService.findAll(userId);
-    return decks.map(({ id, name, description }) => ({ id, name, description }));
+    const [decks, dueByDeck] = await Promise.all([
+      this.decksService.findAll(userId),
+      this.reviewsService.countDueCardsByDeck(userId),
+    ]);
+    return decks.map(({ id, name, description }) => ({
+      id,
+      name,
+      description,
+      dueCards: dueByDeck.get(id) ?? 0,
+    }));
   }
 
   @Tool({

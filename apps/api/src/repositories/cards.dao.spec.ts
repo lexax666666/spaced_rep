@@ -681,4 +681,64 @@ describe('CardsDao', () => {
       expect(await dao.countDueCards(testDeckId, testUserId, NOW)).toBe(0);
     });
   });
+
+  describe('countDueCardsByDeck', () => {
+    const NOW = new Date('2026-01-10T12:00:00Z');
+    const HOUR = 60 * 60 * 1000;
+
+    const insertDeck = async (name: string, userId = testUserId) => {
+      const [deck] = await db
+        .insert(decks)
+        .values({ userId, name, newCardsPerDay: 20, reviewCardsPerDay: 100 })
+        .returning();
+      return deck.id;
+    };
+    const insertCardDue = (
+      deckId: string,
+      nextReviewAt: Date | null,
+      values: Partial<typeof cards.$inferInsert> = {},
+    ) =>
+      db
+        .insert(cards)
+        .values({ userId: testUserId, deckId, nextReviewAt, ...values });
+
+    it('should count the due cards of each deck, and leave out a deck with none', async () => {
+      const spanish = await insertDeck('Spanish');
+      const chess = await insertDeck('Chess');
+      const quiet = await insertDeck('Quiet');
+      await insertCardDue(spanish, null);
+      await insertCardDue(spanish, new Date(NOW.getTime() - HOUR));
+      await insertCardDue(spanish, new Date(NOW.getTime() + HOUR));
+      await insertCardDue(chess, NOW);
+      await insertCardDue(quiet, new Date(NOW.getTime() + HOUR));
+
+      const counts = await dao.countDueCardsByDeck(testUserId, NOW);
+
+      expect(counts).toEqual(
+        new Map([
+          [spanish, 2],
+          [chess, 1],
+        ]),
+      );
+    });
+
+    it("should not count deleted cards or another user's cards", async () => {
+      const [otherUser] = await db
+        .insert(users)
+        .values({ email: 'other@example.com', name: 'Other User' })
+        .returning();
+      const theirs = await insertDeck('Theirs', otherUser.id);
+      await insertCardDue(testDeckId, null);
+      await insertCardDue(testDeckId, null, { deletedAt: NOW });
+      await insertCardDue(theirs, null, { userId: otherUser.id });
+
+      expect(await dao.countDueCardsByDeck(testUserId, NOW)).toEqual(
+        new Map([[testDeckId, 1]]),
+      );
+    });
+
+    it('should return an empty map when nothing is due', async () => {
+      expect(await dao.countDueCardsByDeck(testUserId, NOW)).toEqual(new Map());
+    });
+  });
 });
