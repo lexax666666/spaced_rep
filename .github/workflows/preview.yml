@@ -1,17 +1,20 @@
 name: Preview
-# Each pull request that touches the api, web or shared packages gets its own
-# Neon branch and its own api and web apps on Fly. Everything is deleted when
-# the pull request closes.
+# A pull request that touches the api, web or shared packages gets its own Neon
+# branch and its own api and web apps on Fly:
+#   - based on main: always.
+#   - based on another branch (a stacked pull request): only while it has the
+#     label `preview`. Neon's free plan allows 10 branches, and a stack would
+#     use them all on previews nobody opens.
+# Everything is deleted when the pull request closes, or when the label is
+# removed from a stacked pull request. A stacked pull request that GitHub
+# retargets to main gets its preview at its next push, or when it is labelled.
 on:
   pull_request:
-    types: [opened, reopened, synchronize, closed]
+    types: [opened, reopened, synchronize, closed, labeled, unlabeled]
     paths: ["apps/api/**", "apps/web/**", "packages/**", "pnpm-lock.yaml"]
 permissions:
   contents: read
   pull-requests: write
-concurrency:
-  group: preview-${{ github.event.number }}
-  cancel-in-progress: true
 env:
   FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
   FLY_ORG: ${{ vars.FLY_ORG || 'personal' }}
@@ -20,8 +23,18 @@ env:
   BRANCH: pr-${{ github.event.number }}
 jobs:
   deploy:
-    # Forks cannot read the secrets, so they get no preview.
-    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    # Forks cannot read the secrets, so they get no preview. A pull request
+    # based on another branch gets one only while it has the label `preview`.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'preview') ||
+      (contains(fromJSON('["opened", "reopened", "synchronize"]'), github.event.action) &&
+      (github.event.pull_request.base.ref == 'main' || contains(github.event.pull_request.labels.*.name, 'preview'))))
+    # On the job, not the workflow: a run in which both jobs are skipped (some
+    # other label was added or removed, say) must not cancel one under way.
+    concurrency:
+      group: preview-${{ github.event.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -93,7 +106,13 @@ jobs:
             _Built from ${{ github.event.pull_request.head.sha }}_
 
   teardown:
-    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'closed' ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'preview' && github.event.pull_request.base.ref != 'main'))
+    concurrency:
+      group: preview-${{ github.event.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -102,7 +121,19 @@ jobs:
         run: |
           flyctl apps destroy "$API_APP" --yes || true
           flyctl apps destroy "$WEB_APP" --yes || true
+      - name: Is there a Neon branch to delete?
+        # A stacked pull request that never had the label has no Neon branch,
+        # and the delete action fails on a branch that is not there.
+        id: neon
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+        run: |
+          branches="$(npx --yes neonctl@2 branches list --project-id "$NEON_PROJECT_ID" --output json)"
+          exists="$(jq --arg name "$BRANCH" 'any(.[]; .name == $name)' <<<"$branches")"
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
       - name: Delete the Neon branch
+        if: steps.neon.outputs.exists == 'true'
         uses: neondatabase/delete-branch-action@4468d825d5a88ef4012f1705a82f02ec3072f776 # v3.2.1
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
@@ -112,4 +143,6 @@ jobs:
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: preview
+          # Only a pull request that was told it had a preview is told it is gone.
+          only_update: true
           message: Preview removed. Fly apps and Neon branch `${{ env.BRANCH }}` deleted.
